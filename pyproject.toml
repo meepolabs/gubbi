@@ -77,7 +77,7 @@ opentelemetry-instrumentation-httpx = ">=0.50b0,<1.0"
 opentelemetry-instrumentation-asyncpg = ">=0.50b0,<1.0"
 opentelemetry-instrumentation-redis = ">=0.50b0,<1.0"
 opentelemetry-exporter-otlp-proto-grpc = ">=1.27,<2.0"
-gubbi-common = { git = "https://github.com/meepolabs/gubbi-common.git", rev = "137b470", extras = ["db"] }  # sanitized audit-write failure telemetry: type + shape-validated SQLSTATE instead of the raw driver exception event (v0.16.3).
+gubbi-common = { git = "https://github.com/meepolabs/gubbi-common.git", rev = "e25e2cdd75071574ac51b5f668f5c159ddbac2a8", extras = ["db"] }  # gateway signature: optional signed client name; every refused signature input raises SignatureError (v0.17.0).
 
 # LLM extraction -- Arq worker + OpenAI-compatible and Anthropic Messages APIs
 arq = "^0.26.0"

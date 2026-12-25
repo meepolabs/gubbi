@@ -1112,7 +1112,7 @@ protobuf = ["grpcio-tools (>=1.80.0)"]
 
 [[package]]
 name = "gubbi-common"
-version = "0.16.3"
+version = "0.17.0"
 description = "Shared contracts (audit, auth, telemetry) for Gubbi packages"
 optional = false
 python-versions = "~3.12"
@@ -1134,8 +1134,8 @@ db = ["asyncpg (>=0.29,<0.31)"]
 [package.source]
 type = "git"
 url = "https://github.com/meepolabs/gubbi-common.git"
-reference = "137b470"
-resolved_reference = "137b470b4c5e99ab2a56c7119c0ebe0db254c955"
+reference = "e25e2cdd75071574ac51b5f668f5c159ddbac2a8"
+resolved_reference = "e25e2cdd75071574ac51b5f668f5c159ddbac2a8"
 
 [[package]]
 name = "gunicorn"
@@ -4279,4 +4279,4 @@ dev = ["pytest", "setuptools"]
 [metadata]
 lock-version = "2.1"
 python-versions = "~3.12"
-content-hash = "8c4b8030bc1ab721b93a68ef9bc4b3abf728979341d3da945821baa0815d0885"
+content-hash = "41f7ff07547934648cc6baf7a534f9ef24eb6c111eefc4e945489c985c06c16a"
