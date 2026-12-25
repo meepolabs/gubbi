@@ -478,6 +478,72 @@ class TestConversationFlow:
         assert conv["summary"] == short_summary
         assert conv["summary_truncated"] is False
 
+    @pytest.mark.parametrize(
+        ("platform", "platform_id", "stored_kind", "expected_kind"),
+        [
+            pytest.param("chatgpt", "thread-1", None, "synced", id="synced"),
+            pytest.param(None, None, "page", "page", id="page"),
+            pytest.param(None, None, None, "legacy", id="legacy"),
+        ],
+    )
+    async def test_list_and_read_return_kind_and_platform(
+        self,
+        tools: dict,
+        clean_pool: asyncpg.Pool,
+        platform: str | None,
+        platform_id: str | None,
+        stored_kind: str | None,
+        expected_kind: str,
+    ) -> None:
+        """List and both read modes label the row; the field set is pinned."""
+        await tools["journal_create_topic"](topic="test/kinds", title="Kinds")
+        cipher = ContentCipher({1: bytes([1]) * 32})
+        conv_id = await clean_pool.fetchval(
+            """
+            INSERT INTO conversations
+                (topic_id, user_id, title_encrypted, title_nonce, slug, source,
+                 summary_encrypted, summary_nonce, tags, participants, message_count,
+                 created_at, updated_at, search_vector, platform, platform_id, kind)
+            SELECT id, user_id, $1, $2, 'labeled', 'claude', $3, $4, '{}', '{}', 0,
+                   now(), now(), to_tsvector('english', 'labeled'), $5, $6, $7
+            FROM topics WHERE path = 'test/kinds'
+            RETURNING id
+            """,
+            *cipher.encrypt("Labeled"),
+            *cipher.encrypt("A summary."),
+            platform,
+            platform_id,
+            stored_kind,
+        )
+
+        listed = await tools["journal_list_conversations"](topic_prefix="test/kinds")
+        read = await tools["journal_read_conversation"](conversation_id=conv_id)
+        preview = await tools["journal_read_conversation"](conversation_id=conv_id, preview=True)
+
+        metadata_fields = {
+            "id",
+            "source",
+            "kind",
+            "platform",
+            "title",
+            "topic",
+            "tags",
+            "created",
+            "updated",
+            "summary",
+            "participants",
+            "message_count",
+            "decryption_failed",
+        }
+        assert set(listed) == {"conversations", "total", "limit", "offset"}
+        assert set(listed["conversations"][0]) == metadata_fields | {"summary_truncated"}
+        assert set(read) == {"metadata", "content", "preview", "messages_shown", "messages_total"}
+        assert set(read["metadata"]) == metadata_fields
+        for record in (listed["conversations"][0], read["metadata"], preview["metadata"]):
+            assert record["id"] == conv_id
+            assert record["kind"] == expected_kind
+            assert record["platform"] == platform
+
 
 class TestTopicManagement:
     """journal_list_topics and journal_create_topic."""

@@ -22,9 +22,9 @@ from gubbi.crypto.cipher import (
 from gubbi.crypto.cipher import (
     decrypt_content_field as _decrypt_content_field,
 )
-from gubbi.models.conversation import ConversationMeta, Message
+from gubbi.models.conversation import ConversationKind, ConversationMeta, Message
 from gubbi.storage.exceptions import ConversationNotFoundError
-from gubbi.storage.repositories.base import _add_param, _escape_like
+from gubbi.storage.repositories.base import _escape_like
 from gubbi.storage.repositories.topics import get_id as get_topic_id
 from gubbi.validation import slugify, validate_title, validate_topic
 
@@ -55,6 +55,29 @@ __all__: list[str] = [
 ]
 
 logger = structlog.get_logger(__name__)
+
+# The one derivation of ``ConversationKind``. Like every fragment below, it
+# expects ``conversations`` aliased as ``c``.
+_KIND_SQL = """CASE
+        WHEN c.platform_id IS NOT NULL THEN 'synced'
+        WHEN c.kind = 'page' THEN 'page'
+        ELSE 'legacy'
+    END"""
+
+# Every column ``_row_to_meta`` reads; expects ``topics`` aliased as ``t``.
+_META_COLUMNS_SQL = f"""c.id, c.title_encrypted, c.title_nonce, c.source,
+    c.summary_encrypted, c.summary_nonce, c.tags,
+    c.participants, c.message_count,
+    c.created_at, c.updated_at, t.path AS topic,
+    {_KIND_SQL} AS kind,
+    CASE WHEN c.platform_id IS NOT NULL THEN c.platform END AS platform"""
+
+_READ_META_BY_ID_SQL = f"""
+    SELECT {_META_COLUMNS_SQL}
+    FROM conversations c
+    JOIN topics t ON t.id = c.topic_id
+    WHERE c.id = $1
+"""  # noqa: S608 -- interpolates module constants only
 
 
 def _parse_ts(ts: str | None) -> datetime_cls | None:
@@ -94,6 +117,8 @@ def _row_to_meta(
         return ConversationMeta(
             id=row["id"],
             source=row["source"],
+            kind=row["kind"],
+            platform=row["platform"],
             title=soft_title,
             topic=row["topic"],
             tags=list(row["tags"] or []),
@@ -113,6 +138,8 @@ def _row_to_meta(
     return ConversationMeta(
         id=row["id"],
         source=row["source"],
+        kind=row["kind"],
+        platform=row["platform"],
         title=title,
         topic=row["topic"],
         tags=list(row["tags"] or []),
@@ -435,34 +462,40 @@ async def upsert_linked_entry(
 # -- List / Read ---------------------------------------------------------------
 
 
-async def count_conversations(
-    conn: asyncpg.Connection,
-    topic_prefix: str | None = None,
-) -> int:
-    """Return total conversation count, optionally filtered by topic prefix."""
-    params: list[Any] = []
-    where = ""
-    if topic_prefix:
-        topic_prefix = validate_topic(topic_prefix)
-        where = (
-            f"WHERE t.path LIKE {_add_param(params, _escape_like(topic_prefix) + '%')} ESCAPE '!'"
-        )
-    sql = f"SELECT COUNT(*) FROM conversations c JOIN topics t ON t.id = c.topic_id {where}"  # noqa: S608 -- safe: topic_prefix is validated by validate_topic(); all user values go through _add_param()
-    return int(await conn.fetchval(sql, *params) or 0)
-
-
-_LIST_CONVERSATIONS_SQL = """
-    SELECT c.id, c.title_encrypted, c.title_nonce, c.slug, c.source,
-           c.summary_encrypted, c.summary_nonce, c.tags,
-           c.participants, c.message_count,
-           c.created_at, c.updated_at, t.path AS topic,
-           COUNT(*) OVER() AS total_count
+# Shared by the page query and its fallback count, so both see the same rows.
+_LIST_FILTER_SQL = f"""
     FROM conversations c
     JOIN topics t ON t.id = c.topic_id
     WHERE ($1::text IS NULL OR t.path LIKE $1::text ESCAPE '!')
-    ORDER BY c.created_at DESC, c.id DESC
-    LIMIT $2::bigint OFFSET $3::bigint
+      AND ($2::text IS NULL OR {_KIND_SQL} = $2::text)
 """
+
+_COUNT_CONVERSATIONS_SQL = f"SELECT COUNT(*) {_LIST_FILTER_SQL}"
+
+_LIST_CONVERSATIONS_SQL = f"""
+    SELECT {_META_COLUMNS_SQL},
+           COUNT(*) OVER() AS total_count
+    {_LIST_FILTER_SQL}
+    ORDER BY c.created_at DESC, c.id DESC
+    LIMIT $3::bigint OFFSET $4::bigint
+"""
+
+
+def _topic_like_pattern(topic_prefix: str | None) -> str | None:
+    """Validate ``topic_prefix`` and return its LIKE pattern, or None for no filter."""
+    if not topic_prefix:
+        return None
+    return _escape_like(validate_topic(topic_prefix)) + "%"
+
+
+async def count_conversations(
+    conn: asyncpg.Connection,
+    topic_prefix: str | None = None,
+    kind: ConversationKind | None = None,
+) -> int:
+    """Return total conversation count, optionally filtered by topic prefix and kind."""
+    like_pattern = _topic_like_pattern(topic_prefix)
+    return int(await conn.fetchval(_COUNT_CONVERSATIONS_SQL, like_pattern, kind) or 0)
 
 
 async def list_conversations(
@@ -472,9 +505,10 @@ async def list_conversations(
     limit: int | None = None,
     offset: int = 0,
     *,
+    kind: ConversationKind | None = None,
     soft_fail: bool = False,
 ) -> tuple[list[ConversationMeta], int]:
-    """List conversations, optionally filtered by topic prefix.
+    """List conversations, optionally filtered by topic prefix and kind.
 
     Returns (conversations, total_count).
     total_count reflects the full filtered set before LIMIT -- use for pagination.
@@ -484,18 +518,14 @@ async def list_conversations(
     ``decryption_failed`` per meta instead, so one bad row does not fail the
     whole list.
     """
-    like_pattern: str | None = None
-    if topic_prefix:
-        topic_prefix = validate_topic(topic_prefix)
-        like_pattern = _escape_like(topic_prefix) + "%"
-
-    rows = await conn.fetch(_LIST_CONVERSATIONS_SQL, like_pattern, limit, offset)
+    like_pattern = _topic_like_pattern(topic_prefix)
+    rows = await conn.fetch(_LIST_CONVERSATIONS_SQL, like_pattern, kind, limit, offset)
     if rows:
         total = int(rows[0]["total_count"])
     else:
         # Empty page (e.g. offset past the end): COUNT(*) OVER() yields no row,
-        # so fall back to the dedicated COUNT over the same prefix filter.
-        total = await count_conversations(conn, topic_prefix=topic_prefix)
+        # so fall back to the dedicated COUNT over the same filters.
+        total = await count_conversations(conn, topic_prefix=topic_prefix, kind=kind)
     return [_row_to_meta(cipher, r, soft_fail=soft_fail) for r in rows], total
 
 
@@ -518,15 +548,12 @@ async def get_conversation(
     slug = slugify(title)
 
     row = await conn.fetchrow(
-        """
-        SELECT c.id, c.title_encrypted, c.title_nonce, c.slug, c.source,
-               c.summary_encrypted, c.summary_nonce, c.tags,
-               c.participants, c.message_count,
-               c.created_at, c.updated_at, t.path AS topic
+        f"""
+        SELECT {_META_COLUMNS_SQL}
         FROM conversations c
         JOIN topics t ON t.id = c.topic_id
         WHERE t.path = $1 AND c.slug = $2 AND c.platform_id IS NULL
-        """,
+        """,  # noqa: S608 -- interpolates a module constant only
         topic,
         slug,
     )
@@ -576,15 +603,7 @@ async def read_conversation_by_id(
     )
     assert conn.is_in_transaction(), transaction_required  # noqa: S101
     row = await conn.fetchrow(
-        """
-        SELECT c.id, c.title_encrypted, c.title_nonce, c.slug, c.source,
-               c.summary_encrypted, c.summary_nonce, c.tags,
-               c.participants, c.message_count,
-               c.created_at, c.updated_at, t.path AS topic
-        FROM conversations c
-        JOIN topics t ON t.id = c.topic_id
-        WHERE c.id = $1
-        """,
+        _READ_META_BY_ID_SQL,
         conversation_id,
     )
     if not row:
@@ -643,15 +662,7 @@ async def read_conversation_by_id_paginated(
     )
     assert conn.is_in_transaction(), transaction_required  # noqa: S101
     row = await conn.fetchrow(
-        """
-        SELECT c.id, c.title_encrypted, c.title_nonce, c.slug, c.source,
-               c.summary_encrypted, c.summary_nonce, c.tags,
-               c.participants, c.message_count,
-               c.created_at, c.updated_at, t.path AS topic
-        FROM conversations c
-        JOIN topics t ON t.id = c.topic_id
-        WHERE c.id = $1
-        """,
+        _READ_META_BY_ID_SQL,
         conversation_id,
     )
     if not row:

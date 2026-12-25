@@ -203,7 +203,7 @@ List all archived conversations, optionally filtered by topic.
 | `limit` | integer | no | 50 | Max conversations to return (max 200). |
 | `offset` | integer | no | 0 | Skip first N conversations for pagination. |
 
-**Returns:** List of conversations with id, title (decrypted), topic, tags, date, summary (decrypted), and message count, plus total/limit/offset. Conversations are ordered newest-first by creation date, with a stable `id` tie-break for deterministic pagination.
+**Returns:** List of conversations with id, title (decrypted), topic, tags, date, summary (decrypted), message count, `kind` (`synced`, `page` or `legacy`) and `platform` (the source platform of a synced conversation, otherwise null), plus total/limit/offset. Conversations are ordered newest-first by creation date, with a stable `id` tie-break for deterministic pagination.
 
 ---
 
@@ -216,7 +216,7 @@ Read a specific archived conversation's full transcript.
 | `conversation_id` | integer | yes | Database ID of the conversation. Get this from `journal_list_conversations` response. |
 | `preview` | boolean | no | If true, return only the first and last 3 messages instead of the full transcript. |
 
-**Returns:** `{ metadata, content, preview, messages_shown, messages_total }` -- metadata includes the decrypted title/summary; content is the full markdown-rendered transcript (or preview).
+**Returns:** `{ metadata, content, preview, messages_shown, messages_total }` -- metadata includes the decrypted title/summary and the same `kind` and `platform` as the list; content is the full markdown-rendered transcript (or preview).
 
 ---
 

@@ -1,7 +1,7 @@
 """Conversation data models: ConversationMeta, Message, and the shared role filter."""
 
 from collections.abc import Iterable
-from typing import Annotated, Protocol
+from typing import Annotated, Literal, Protocol
 
 from pydantic import BaseModel, StringConstraints, field_validator
 
@@ -10,12 +10,18 @@ from gubbi.validation import validate_topic
 
 Tag128 = Annotated[str, StringConstraints(max_length=128)]
 
+# ``synced``: ingested from a source platform. ``page``: a written document.
+# ``legacy``: any other row, i.e. a transcript saved by title.
+ConversationKind = Literal["page", "synced", "legacy"]
+
 
 class ConversationMeta(BaseModel):
     """Metadata for a conversation archive."""
 
     id: int | None = None  # stable DB row ID
     source: str = "claude"
+    kind: ConversationKind = "legacy"
+    platform: str | None = None  # set only when kind is "synced"
     title: str
     topic: str
     tags: list[Tag128] = []

@@ -40,6 +40,7 @@ from gubbi.api.v1.web.responses import private_no_store_response
 from gubbi.api.v1.web.schemas import DecryptableItem, PaginatedList
 from gubbi.app_state import require_app_ctx
 from gubbi.crypto.guard import require_cipher
+from gubbi.models.conversation import ConversationKind  # noqa: TC001
 from gubbi.storage.connection import safe_user_scoped_connection
 from gubbi.storage.exceptions import ConversationNotFoundError
 from gubbi.storage.repositories import conversations as conv_repo
@@ -90,9 +91,11 @@ class ConversationItem(DecryptableItem):
     """A single conversation's metadata, mapped from ``ConversationMeta``.
 
     ``title`` and ``summary`` arrive decrypted from the repository. ``summary``
-    is truncated to :data:`SUMMARY_PREVIEW_CHARS` in the list view. ``platform``
-    is the originating platform when recorded; the repo's ``ConversationMeta``
-    does not surface it, so it is ``None`` on this surface. ``created_at`` /
+    is truncated to :data:`SUMMARY_PREVIEW_CHARS` in the list view. ``kind``
+    is ``synced`` for a conversation ingested from a source platform, ``page``
+    for a written document (its body is the first message), and ``legacy`` for
+    any other saved transcript. ``platform`` names the source platform of a
+    synced conversation and is ``None`` for the other kinds. ``created_at`` /
     ``updated_at`` are date strings (YYYY-MM-DD) as the repository returns them.
     """
 
@@ -101,6 +104,7 @@ class ConversationItem(DecryptableItem):
     title: str
     summary: str
     source: str
+    kind: ConversationKind
     platform: str | None
     message_count: int
     created_at: str
@@ -167,7 +171,8 @@ def _to_item(meta: ConversationMeta, *, truncate_summary: bool) -> ConversationI
         title=meta.title,
         summary=summary,
         source=meta.source,
-        platform=None,
+        kind=meta.kind,
+        platform=meta.platform,
         message_count=meta.message_count,
         created_at=meta.created,
         updated_at=meta.updated,
@@ -193,11 +198,13 @@ async def list_conversations(
     limit: LimitParam = DEFAULT_CONVERSATIONS_LIMIT,
     offset: OffsetQuery = 0,
     topic_prefix: str | None = None,
+    kind: ConversationKind | None = None,
 ) -> Response:
     """GET /api/v1/conversations.
 
     Lists the authenticated user's conversations, newest-created first,
-    optionally filtered to those whose topic path starts with ``topic_prefix``.
+    optionally filtered to those whose topic path starts with ``topic_prefix``
+    and to one ``kind``; both filters combine.
     ``total`` is the full filtered count before paging. Each item's ``summary``
     is truncated to a preview length; the detail endpoint returns the full text.
 
@@ -216,6 +223,7 @@ async def list_conversations(
                 topic_prefix=topic_prefix,
                 limit=limit,
                 offset=offset,
+                kind=kind,
                 soft_fail=True,
             )
         except ValueError as exc:

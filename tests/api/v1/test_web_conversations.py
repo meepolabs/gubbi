@@ -8,6 +8,7 @@ Covers:
 - Pagination: total correctness; over-max limit / messages_limit -> 422; caps.
 - Response shape: spec field set, ``conversations`` envelope key, message page.
 - Summary truncation in the list view.
+- Kind and platform on list and detail; ``kind`` filters rows and total.
 - Cache-Control: ``private, no-store``.
 - RLS isolation: user B sees an empty list and a 404 for user A's conversation.
 
@@ -36,6 +37,7 @@ from gubbi.app_context import AppContext
 from gubbi.auth.strategies import TrustGatewayStrategy
 from gubbi.config import Settings
 from gubbi.crypto.cipher import ContentCipher
+from gubbi.models.conversation import ConversationKind
 from gubbi.storage.embedding_service import EmbeddingService
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -134,12 +136,16 @@ async def _seed_conversation(
     summary: str,
     source: str = "extension_chatgpt",
     messages: list[tuple[str, str]] | None = None,
+    kind: ConversationKind = "synced",
+    platform: str | None = "chatgpt",
 ) -> int:
     """INSERT a conversation with real ciphertext + messages; return its id.
 
     Title/summary/message content are encrypted with the shared test cipher so
     the repo's internal decrypt succeeds. ``messages`` is a list of
     ``(role, content)`` pairs inserted in order with sequential positions.
+    ``platform`` is stored as given for every kind; only a synced row gets a
+    ``platform_id``, and only a page stores a ``kind``.
     """
     title_ct, title_nonce = _CIPHER.encrypt(title)
     summary_ct, summary_nonce = _CIPHER.encrypt(summary)
@@ -150,11 +156,13 @@ async def _seed_conversation(
             (topic_id, user_id, title_encrypted, title_nonce, slug, source,
              summary_encrypted, summary_nonce, tags, participants,
              message_count, created_at, updated_at, search_vector,
-             platform, platform_id)
+             platform, platform_id, kind)
         VALUES ($1, $2, $3, $4, gen_random_uuid()::text, $5,
                 $6, $7, '{}', '{}', $8, now(), now(),
                 to_tsvector('english', 'seed conversation'),
-                'chatgpt', gen_random_uuid()::text)
+                $9,
+                CASE WHEN $10::text = 'synced' THEN gen_random_uuid()::text END,
+                CASE WHEN $10::text = 'page' THEN 'page' END)
         RETURNING id
         """,
         topic_id,
@@ -165,6 +173,8 @@ async def _seed_conversation(
         summary_ct,
         summary_nonce,
         len(msgs),
+        platform,
+        kind,
     )
     for position, (role, content) in enumerate(msgs):
         content_ct, content_nonce = _CIPHER.encrypt(content)
@@ -310,6 +320,20 @@ class TestWebConversationsValidation:
             )
         assert resp.status_code == 422
 
+    @pytest.mark.parametrize("kind", ["pages", "Page", "conversation", ""])
+    async def test_unknown_kind_returns_422(self, app_pool: asyncpg.Pool, kind: str) -> None:
+        """A kind outside the closed set is rejected by validation."""
+        app = _make_app(app_pool, auth_user_id=_USER_A)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            resp = await ac.get(
+                LIST_ENDPOINT,
+                params={"kind": kind},
+                headers={"X-Auth-User-Id": str(_USER_A)},
+            )
+        assert resp.status_code == 422
+        assert resp.json()["detail"][0]["loc"] == ["query", "kind"]
+
     async def test_messages_limit_over_max_returns_422(self, app_pool: asyncpg.Pool) -> None:
         """messages_limit above the 200 cap -> 422 on the detail endpoint."""
         app = _make_app(app_pool, auth_user_id=_USER_A)
@@ -363,6 +387,7 @@ class TestWebConversationsList:
             "title",
             "summary",
             "source",
+            "kind",
             "platform",
             "message_count",
             "created_at",
@@ -445,6 +470,119 @@ class TestWebConversationsList:
         cache_header = resp.headers.get("cache-control", "")
         assert "private" in cache_header
         assert "no-store" in cache_header
+
+
+class TestWebConversationsKind:
+    """Kind and platform on both endpoints, and the list's ``kind`` filter."""
+
+    @pytest.mark.parametrize(
+        ("kind", "stored_platform", "expected_platform"),
+        [
+            pytest.param("synced", "claude", "claude", id="synced"),
+            pytest.param("page", None, None, id="page"),
+            pytest.param("legacy", None, None, id="legacy"),
+            pytest.param("legacy", "claude", None, id="legacy_with_stored_platform"),
+        ],
+    )
+    async def test_list_and_detail_return_kind_and_platform(
+        self,
+        client_a: AsyncClient,
+        admin_pool: asyncpg.Pool,
+        user_a: UUID,
+        kind: ConversationKind,
+        stored_platform: str | None,
+        expected_platform: str | None,
+    ) -> None:
+        """Both endpoints label the row; platform is set for synced rows only."""
+        async with admin_pool.acquire() as conn:
+            topic_id = await _seed_topic(conn, _USER_A, "work/acme")
+            conv_id = await _seed_conversation(
+                conn,
+                _USER_A,
+                topic_id,
+                title="T",
+                summary="s",
+                kind=kind,
+                platform=stored_platform,
+            )
+        headers = {"X-Auth-User-Id": str(_USER_A)}
+
+        listed = await client_a.get(LIST_ENDPOINT, headers=headers)
+        detail = await client_a.get(f"{LIST_ENDPOINT}/{conv_id}", headers=headers)
+
+        assert listed.status_code == 200, listed.text
+        assert detail.status_code == 200, detail.text
+        for item in (listed.json()["conversations"][0], detail.json()["conversation"]):
+            assert item["id"] == conv_id
+            assert item["kind"] == kind
+            assert item["platform"] == expected_platform
+
+    async def test_kind_filter_narrows_rows_and_total(
+        self,
+        client_a: AsyncClient,
+        admin_pool: asyncpg.Pool,
+        user_a: UUID,
+    ) -> None:
+        """Each kind returns exactly its rows, with its own total on every page."""
+        counts: dict[ConversationKind, int] = {"synced": 4, "page": 3, "legacy": 2}
+        seeded: dict[ConversationKind, set[int]] = {}
+        async with admin_pool.acquire() as conn:
+            topic_id = await _seed_topic(conn, _USER_A, "work/acme")
+            for kind, count in counts.items():
+                seeded[kind] = {
+                    await _seed_conversation(
+                        conn, _USER_A, topic_id, title=f"{kind} {i}", summary="s", kind=kind
+                    )
+                    for i in range(count)
+                }
+        headers = {"X-Auth-User-Id": str(_USER_A)}
+
+        for kind, count in counts.items():
+            full = await client_a.get(LIST_ENDPOINT, params={"kind": kind}, headers=headers)
+            first = await client_a.get(
+                LIST_ENDPOINT, params={"kind": kind, "limit": 1}, headers=headers
+            )
+            past_end = await client_a.get(
+                LIST_ENDPOINT, params={"kind": kind, "offset": 50}, headers=headers
+            )
+
+            assert {c["id"] for c in full.json()["conversations"]} == seeded[kind]
+            assert full.json()["total"] == count
+            assert len(first.json()["conversations"]) == 1
+            assert first.json()["total"] == count
+            assert past_end.json()["conversations"] == []
+            assert past_end.json()["total"] == count
+
+        unfiltered = await client_a.get(LIST_ENDPOINT, headers=headers)
+        assert unfiltered.json()["total"] == sum(counts.values())
+
+    @pytest.mark.parametrize("offset", [0, 50])
+    async def test_kind_combines_with_topic_prefix(
+        self,
+        client_a: AsyncClient,
+        admin_pool: asyncpg.Pool,
+        user_a: UUID,
+        offset: int,
+    ) -> None:
+        """Both filters apply together, on a page with rows and past the end."""
+        async with admin_pool.acquire() as conn:
+            work = await _seed_topic(conn, _USER_A, "work/acme")
+            health = await _seed_topic(conn, _USER_A, "health")
+            page_id = await _seed_conversation(
+                conn, _USER_A, work, title="W", summary="s", kind="page"
+            )
+            await _seed_conversation(conn, _USER_A, work, title="S", summary="s", kind="synced")
+            await _seed_conversation(conn, _USER_A, health, title="H", summary="s", kind="page")
+
+        resp = await client_a.get(
+            LIST_ENDPOINT,
+            params={"topic_prefix": "work", "kind": "page", "offset": offset},
+            headers={"X-Auth-User-Id": str(_USER_A)},
+        )
+
+        assert resp.status_code == 200, resp.text
+        assert [c["id"] for c in resp.json()["conversations"]] == ([page_id] if offset == 0 else [])
+        assert resp.json()["total"] == 1
 
 
 class TestWebConversationsDetail:

@@ -28,6 +28,8 @@ def _meta_row(*, corrupt: bool) -> dict[str, object]:
     return {
         "id": 7,
         "source": "claude",
+        "kind": "synced",
+        "platform": "claude",
         "topic": "work/notes",
         "tags": [],
         "created_at": _NOW,
@@ -89,6 +91,7 @@ def test_meta_happy_path_decrypts() -> None:
 
     # Assert
     assert soft.title == loud.title == "My Conversation"
+    assert (soft.kind, soft.platform) == (loud.kind, loud.platform) == ("synced", "claude")
     assert soft.decryption_failed is False
 
 

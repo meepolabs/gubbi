@@ -38,7 +38,7 @@
         "type": "object"
       },
       "ConversationItem": {
-        "description": "A single conversation's metadata, mapped from ``ConversationMeta``.\n\n``title`` and ``summary`` arrive decrypted from the repository. ``summary``\nis truncated to :data:`SUMMARY_PREVIEW_CHARS` in the list view. ``platform``\nis the originating platform when recorded; the repo's ``ConversationMeta``\ndoes not surface it, so it is ``None`` on this surface. ``created_at`` /\n``updated_at`` are date strings (YYYY-MM-DD) as the repository returns them.",
+        "description": "A single conversation's metadata, mapped from ``ConversationMeta``.\n\n``title`` and ``summary`` arrive decrypted from the repository. ``summary``\nis truncated to :data:`SUMMARY_PREVIEW_CHARS` in the list view. ``kind``\nis ``synced`` for a conversation ingested from a source platform, ``page``\nfor a written document (its body is the first message), and ``legacy`` for\nany other saved transcript. ``platform`` names the source platform of a\nsynced conversation and is ``None`` for the other kinds. ``created_at`` /\n``updated_at`` are date strings (YYYY-MM-DD) as the repository returns them.",
         "properties": {
           "created_at": {
             "title": "Created At",
@@ -52,6 +52,15 @@
           "id": {
             "title": "Id",
             "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "page",
+              "synced",
+              "legacy"
+            ],
+            "title": "Kind",
+            "type": "string"
           },
           "message_count": {
             "title": "Message Count",
@@ -95,6 +104,7 @@
           "title",
           "summary",
           "source",
+          "kind",
           "platform",
           "message_count",
           "created_at",
@@ -1154,7 +1164,7 @@
   "paths": {
     "/api/v1/conversations": {
       "get": {
-        "description": "GET /api/v1/conversations.\n\nLists the authenticated user's conversations, newest-created first,\noptionally filtered to those whose topic path starts with ``topic_prefix``.\n``total`` is the full filtered count before paging. Each item's ``summary``\nis truncated to a preview length; the detail endpoint returns the full text.\n\nCache-Control is ``private, no-store``: conversation content is per-user.",
+        "description": "GET /api/v1/conversations.\n\nLists the authenticated user's conversations, newest-created first,\noptionally filtered to those whose topic path starts with ``topic_prefix``\nand to one ``kind``; both filters combine.\n``total`` is the full filtered count before paging. Each item's ``summary``\nis truncated to a preview length; the detail endpoint returns the full text.\n\nCache-Control is ``private, no-store``: conversation content is per-user.",
         "operationId": "list_conversations_api_v1_conversations_get",
         "parameters": [
           {
@@ -1198,6 +1208,27 @@
                 }
               ],
               "title": "Topic Prefix"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "page",
+                    "synced",
+                    "legacy"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
             }
           }
         ],
