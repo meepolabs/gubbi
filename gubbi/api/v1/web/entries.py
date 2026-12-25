@@ -41,6 +41,7 @@ from gubbi.app_state import require_app_ctx
 from gubbi.crypto.guard import require_cipher
 from gubbi.storage.connection import safe_user_scoped_connection
 from gubbi.storage.repositories import entries as entries_repo
+from gubbi.validation import sanitize_label
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -192,6 +193,8 @@ async def list_entries(
     app_ctx = require_app_ctx(request)
     cipher = require_cipher(app_ctx)
     log = bound_logger(request)
+    # A value that cleans to "" stays in the filter, where it matches no cleaned tag.
+    stored_form_tags = None if tags is None else [sanitize_label(tag) for tag in tags]
 
     async with safe_user_scoped_connection(app_ctx.pool, user_id=user_id) as conn:
         try:
@@ -200,7 +203,7 @@ async def list_entries(
                 topic=topic,
                 date_from=date_from,
                 date_to=date_to,
-                tags=tags,
+                tags=stored_form_tags,
                 source=source,
                 sort=sort,
                 limit=limit,

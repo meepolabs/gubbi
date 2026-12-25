@@ -23,18 +23,6 @@ __all__: list[str] = [
 
 # Sanitization
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_SAFE_LABEL = re.compile(r"[^a-zA-Z0-9 ._-]")
-
-
-def sanitize_label(value: str, max_len: int = 50) -> str:
-    """Sanitize a short label (source, tag) for safe use in frontmatter.
-
-    Strips control characters, restricts to alphanumeric + space/dot/hyphen,
-    and enforces a length limit. Returns empty string if nothing remains.
-    """
-    value = _CONTROL_CHARS.sub("", value).strip()
-    value = _SAFE_LABEL.sub("", value)
-    return value[:max_len]
 
 
 def sanitize_freetext(value: str, max_len: int = 1_000_000) -> str:
@@ -83,8 +71,8 @@ def reject_tool_call_syntax(text: str) -> None:
 
 _MAX_TITLE_CHARS = 100
 # Bounds the per-character work and the cost of normalizing long runs of
-# combining marks; far more raw text than any 100-character title needs.
-_MAX_RAW_TITLE_CHARS = 2_000
+# combining marks; far more raw text than any title or label needs.
+_MAX_RAW_SHORT_TEXT_CHARS = 2_000
 
 _TEXT_CATEGORIES = frozenset({"Lu", "Ll", "Lt", "Lm", "Lo", "Nd", "Mn", "Mc", "Me"})
 # Code points that Unicode files as letters or marks but that render as nothing
@@ -102,6 +90,44 @@ def _is_text_char(char: str) -> bool:
 
 def _is_combining_mark(char: str) -> bool:
     return unicodedata.category(char).startswith("M")
+
+
+def _strip_short_text(value: str, *, punctuation: str) -> str:
+    """Keep text characters, spaces and ``punctuation``, without edge spaces.
+
+    A combining mark left at the start or after a space has lost its base
+    character (the keycap mark of an emoji, for example) and is dropped too.
+    """
+    kept: list[str] = []
+    for char in value:
+        if char != " " and char not in punctuation and not _is_text_char(char):
+            continue
+        if not kept and char == " ":
+            continue
+        if (not kept or kept[-1] == " ") and _is_combining_mark(char):
+            continue
+        kept.append(char)
+    return "".join(kept).rstrip(" ")
+
+
+def _clean_short_text(value: str, *, punctuation: str) -> str:
+    """Return the NFC form of ``value`` reduced by ``_strip_short_text``."""
+    # NFC on both sides of the strip: before, so that both spellings of a
+    # character are kept or removed together; after, because a removal can
+    # leave a pair that composes.
+    composed = unicodedata.normalize("NFC", value[:_MAX_RAW_SHORT_TEXT_CHARS])
+    return unicodedata.normalize("NFC", _strip_short_text(composed, punctuation=punctuation))
+
+
+def sanitize_label(value: str, max_len: int = 50) -> str:
+    """Sanitize a short label (source, tag, topic title).
+
+    Keeps letters, decimal digits and combining marks of any script plus space,
+    dot, underscore and hyphen; removes everything else. The result is NFC, at
+    most ``max_len`` characters, has no edge spaces, and is unchanged by a
+    second pass. Returns an empty string if nothing remains.
+    """
+    return _clean_short_text(value, punctuation="._-")[:max_len].rstrip(" ")
 
 
 # Validation patterns
@@ -168,23 +194,6 @@ def harden_llm_topic_path(raw: str | None, *, max_len: int = 256) -> str | None:
         return None
 
 
-def _strip_title(value: str) -> str:
-    """Keep title characters, with runs of spaces collapsed and edge spaces removed.
-
-    A combining mark left at the start or after a space has lost its base
-    character (the keycap mark of an emoji, for example) and is dropped too.
-    """
-    kept: list[str] = []
-    for char in value:
-        if char not in " _-" and not _is_text_char(char):
-            continue
-        is_after_gap = not kept or kept[-1] == " "
-        if is_after_gap and (char == " " or _is_combining_mark(char)):
-            continue
-        kept.append(char)
-    return "".join(kept).rstrip(" ")
-
-
 def validate_title(value: str) -> str:
     """Sanitize and validate a conversation or topic title.
 
@@ -192,11 +201,7 @@ def validate_title(value: str) -> str:
     hyphen and underscore; removes everything else. The result is NFC, 1-100
     characters, and starts with a letter or digit.
     """
-    # NFC on both sides of the strip: before, so that both spellings of a
-    # character are kept or removed together; after, because a removal can
-    # leave a pair that composes.
-    value = unicodedata.normalize("NFC", value[:_MAX_RAW_TITLE_CHARS])
-    value = unicodedata.normalize("NFC", _strip_title(value))
+    value = re.sub(r" {2,}", " ", _clean_short_text(value, punctuation="_-"))
     if len(value) > _MAX_TITLE_CHARS:
         value = value[:_MAX_TITLE_CHARS].rstrip(" _-")
     if not value or not _is_text_char(value[0]) or not _is_text_char(value[-1]):

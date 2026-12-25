@@ -430,6 +430,25 @@ class TestWebEntriesList:
         assert data["total"] == 1
         assert data["entries"][0]["content"] == "both"
 
+    async def test_tag_filter_cleans_its_value_as_stored_tags_are_cleaned(
+        self, client_a: AsyncClient, app_pool: asyncpg.Pool, admin_pool: asyncpg.Pool, user_a: UUID
+    ) -> None:
+        """Every spelling of a tag finds it; a value that cleans to nothing finds no entry."""
+        async with admin_pool.acquire() as conn:
+            await _seed_topic(conn, _USER_A, "work/acme")
+        await _seed_entry(app_pool, _USER_A, "work/acme", "tagged", tags=["café"])
+        await _seed_entry(app_pool, _USER_A, "work/acme", "untagged")
+
+        async def matches(tag: str) -> list[str]:
+            resp = await client_a.get(ENTRIES_ENDPOINT, params={"tags": tag}, headers=_HDR_A)
+            assert resp.status_code == 200, resp.text
+            return [entry["content"] for entry in resp.json()["entries"]]
+
+        assert await matches("caf\u00e9") == ["tagged"]
+        assert await matches("cafe\u0301") == ["tagged"]
+        assert await matches(" #caf\u00e9 ") == ["tagged"]
+        assert await matches("\U0001f389") == []
+
     async def test_date_range_filter(
         self, client_a: AsyncClient, app_pool: asyncpg.Pool, admin_pool: asyncpg.Pool, user_a: UUID
     ) -> None:

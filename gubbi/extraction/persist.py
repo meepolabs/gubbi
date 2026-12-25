@@ -234,14 +234,7 @@ def sanitize_candidates(candidates: Sequence[ExtractedCandidate]) -> tuple[Extra
 
 
 def _is_sanitized(candidate: ExtractedCandidate) -> bool:
-    # sanitize_label is not idempotent: a label whose stripped characters left a
-    # trailing space loses that space when sanitized again.
-    safe = _sanitized_candidate(candidate)
-    return (
-        safe is not None
-        and (safe.content, safe.why) == (candidate.content, candidate.why)
-        and all(tag.strip() and sanitize_label(tag) == tag.strip() for tag in candidate.tags)
-    )
+    return _sanitized_candidate(candidate) == candidate
 
 
 async def _classify(

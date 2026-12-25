@@ -221,6 +221,29 @@ class TestSanitizeLabel:
     def test_custom_max_length(self) -> None:
         assert sanitize_label("a" * 200, max_len=100) == "a" * 100
 
+    @pytest.mark.parametrize("raw", _TITLES_BY_SCRIPT)
+    def test_both_spellings_in_any_script_give_the_composed_label(self, raw: str) -> None:
+        assert sanitize_label(raw) == raw
+        assert sanitize_label(unicodedata.normalize("NFD", raw)) == raw
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            pytest.param("計\u200b画\u202e", "計画", id="invisible_characters"),
+            pytest.param("\U0001f389 計画 \U0001f680", "計画", id="spaces_around_removed_emoji"),
+            pytest.param("#\ufe0f\u20e3 top", "top", id="mark_whose_base_was_removed"),
+            pytest.param("cafe\u200b\u0301", "café", id="pair_left_adjacent_by_a_removal"),
+            pytest.param("\U0001f389\U0001f680", "", id="emoji_only"),
+            pytest.param("a  b", "a  b", id="inner_spaces_kept"),
+            pytest.param("计" * 49 + " 划划", "计" * 49, id="cut_that_lands_on_a_space"),
+            pytest.param("e\u0301" * 50, "é" * 50, id="length_counted_after_composition"),
+        ],
+    )
+    def test_cleaned_label_is_unchanged_by_a_second_pass(self, raw: str, expected: str) -> None:
+        first = sanitize_label(raw)
+        assert first == expected
+        assert sanitize_label(first) == first
+
 
 class TestSanitizeFreetext:
     """Free-text sanitization for markdown content."""

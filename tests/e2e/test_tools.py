@@ -136,6 +136,24 @@ class TestAppendAndRead:
         assert "Got the offer today." in result["entries"][0]["content"]
         assert result["entries"][0]["id"] is not None
 
+    async def test_append_and_update_keep_tags_in_any_script(self, tools: dict) -> None:
+        await tools["journal_create_topic"](topic="work/tags", title="Tags")
+        appended = await tools["journal_append_entry"](
+            topic="work/tags",
+            content="First draft.",
+            tags=["計画", "cafe\u0301", "\U0001f389"],
+        )
+        assert "1 tag(s) dropped" in appended["note"]
+        read = await tools["journal_read_topic"](topic="work/tags")
+        assert read["entries"][0]["tags"] == ["計画", "café"]
+
+        updated = await tools["journal_update_entry"](
+            entry_id=appended["entry_id"], tags=["हिन्दी", "re\u0301sume\u0301"]
+        )
+        assert updated["status"] == "updated"
+        read = await tools["journal_read_topic"](topic="work/tags")
+        assert read["entries"][0]["tags"] == ["हिन्दी", "résumé"]
+
     async def test_append_with_reasoning(self, tools: dict) -> None:
         await tools["journal_create_topic"](topic="work/decision", title="Work Decisions")
         result = await tools["journal_append_entry"](
@@ -393,6 +411,15 @@ class TestTopicManagement:
 
         result = await tools["journal_list_topics"](topic_prefix="projects")
         assert result["total"] == 2
+
+    async def test_create_keeps_a_japanese_title(self, tools: dict) -> None:
+        created = await tools["journal_create_topic"](
+            topic="hobbies/garden", title="ガーデンの計画 2025"
+        )
+        assert created["status"] == "created"
+
+        listed = await tools["journal_list_topics"]()
+        assert [topic["title"] for topic in listed["topics"]] == ["ガーデンの計画 2025"]
 
 
 class TestTimeline:

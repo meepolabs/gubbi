@@ -311,6 +311,7 @@ async def test_extraction_to_persist_rejects_unpaired_embeddings(seeded_a: Tenan
         pytest.param("Bike\x00 log <3!", "Bike log 3", id="control-and-symbols-stripped"),
         pytest.param("x" * 150, "x" * 100, id="capped-at-100"),
         pytest.param("<<!!>>", "Extracted", id="empty-falls-back-to-path"),
+        pytest.param("ガーデンの計画", "ガーデンの計画", id="japanese-kept"),
     ],
 )
 async def test_ensure_topic_stores_a_sanitized_title(
@@ -503,6 +504,22 @@ _HOSTILE_TOPIC = "tenant-a/hostile"
             id="empty-and-duplicate-tags-dropped",
         ),
         pytest.param(
+            _candidate(
+                "Bought a bike", date.today(), tags=("計画", "हिन्दी", "caf\u00e9", "cafe\u0301")
+            ),
+            "Bought a bike",
+            "because",
+            ("計画", "हिन्दी", "café"),
+            id="any-script-tags-kept-once-per-spelling",
+        ),
+        pytest.param(
+            _candidate("Bought a bike", date.today(), tags=("a" * 49 + " bc",)),
+            "Bought a bike",
+            "because",
+            ("a" * 49,),
+            id="tag-cut-on-a-space",
+        ),
+        pytest.param(
             _candidate("x" * 1500, date.today(), why="y" * 6000),
             "x" * 1000,
             "y" * 5000,
@@ -581,6 +598,12 @@ async def test_sanitize_candidates_drops_an_unstorable_candidate_and_keeps_the_r
             _candidate("Bought a bike", date.today(), tags=("bi<ke",)), id="unsafe-tag-chars"
         ),
         pytest.param(_candidate("Bought a bike", date.today(), tags=("<>",)), id="tag-empty-after"),
+        pytest.param(
+            _candidate("Bought a bike", date.today(), tags=("bike ",)), id="tag-trailing-space"
+        ),
+        pytest.param(
+            _candidate("Bought a bike", date.today(), tags=("cafe\u0301",)), id="tag-decomposed"
+        ),
         pytest.param(
             _candidate('<parameter name="x">Bought a bike', date.today()), id="tool-call-syntax"
         ),
