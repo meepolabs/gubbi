@@ -27,6 +27,37 @@ def test_custom_threshold() -> None:
     assert check_response_size(payload, error_threshold_chars=10_000) is None
 
 
+def test_japanese_text_within_character_limit_passes() -> None:
+    payload = {"entries": [{"content": "日" * 20_000}]}
+    assert check_response_size(payload) is None
+
+
+def test_japanese_text_over_character_limit_reports_character_count() -> None:
+    payload = {"entries": [{"content": "日" * 80_001}]}
+    result = check_response_size(payload)
+    assert result is not None
+    assert result["error"] == "response_too_large"
+    assert result["current_size_chars"] == 80_001 + len('{"entries": [{"content": ""}]}')
+
+
+def test_lone_surrogate_is_counted_without_raising() -> None:
+    payload = {"content": "\ud800" * 200}
+    assert check_response_size(payload, error_threshold_chars=1_000) is None
+    result = check_response_size(payload, error_threshold_chars=100)
+    assert result is not None
+    assert result["current_size_chars"] == 200 + len('{"content": ""}')
+
+
+def test_telemetry_records_the_unescaped_character_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    recorded: list[tuple[int, str]] = []
+    monkeypatch.setattr(
+        "gubbi.telemetry.metrics.record_tool_response_size",
+        lambda size, tool_name: recorded.append((size, tool_name)),
+    )
+    check_response_size({"content": "日" * 10}, tool_name="journal_search")
+    assert recorded == [(10 + len('{"content": ""}'), "journal_search")]
+
+
 def test_unserializable_passes_through() -> None:
     class NotSerializable:
         pass

@@ -25,6 +25,9 @@ def check_response_size(
 ) -> dict[str, Any] | None:
     """Check payload size. Returns None if OK, returns error dict if too large.
 
+    Size is the JSON length in characters, not bytes, with non-ASCII text left
+    unescaped as the MCP server sends it.
+
     Caller pattern::
 
         err = check_response_size(payload, tool_name="journal_timeline")
@@ -34,7 +37,7 @@ def check_response_size(
         return result
     """
     try:
-        size = len(json.dumps(payload))
+        size = len(json.dumps(payload, ensure_ascii=False))
     except (TypeError, ValueError):
         return None  # un-serializable payloads pass through; serialization will fail later
 
