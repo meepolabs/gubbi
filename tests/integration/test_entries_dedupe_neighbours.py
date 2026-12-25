@@ -89,10 +89,10 @@ async def _second_conversation(conn: asyncpg.Connection, seed: TenantSeed) -> in
             INSERT INTO conversations
                 (topic_id, user_id, title_encrypted, title_nonce, slug, source,
                  summary_encrypted, summary_nonce, tags, participants, message_count,
-                 created_at, updated_at, json_path, search_vector)
+                 created_at, updated_at, search_vector)
             SELECT topic_id, user_id, title_encrypted, title_nonce, slug || '-other', source,
                    summary_encrypted, summary_nonce, tags, participants, message_count,
-                   created_at, updated_at, json_path || '.other', search_vector
+                   created_at, updated_at, search_vector
             FROM conversations WHERE id = $1
             RETURNING id
             """,

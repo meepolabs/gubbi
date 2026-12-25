@@ -62,11 +62,11 @@ async def seed_conversation(
             INSERT INTO conversations
                 (topic_id, user_id, title_encrypted, title_nonce, slug, source,
                  summary_encrypted, summary_nonce, tags, participants,
-                 message_count, created_at, updated_at, json_path, search_vector,
+                 message_count, created_at, updated_at, search_vector,
                  platform, platform_id)
             VALUES ($1, $2, $3, $4, $5, 'extension_chatgpt', $6, $7, '{}', '{}',
-                    $8, COALESCE($9, now()), now(), $10, to_tsvector('english', 'seed'),
-                    $11, $12)
+                    $8, COALESCE($9, now()), now(), to_tsvector('english', 'seed'),
+                    $10, $11)
             RETURNING id
             """,
             topic_id,
@@ -78,7 +78,6 @@ async def seed_conversation(
             summary_nonce,
             len(messages),
             created_at,
-            f"conversations_json/seed-{suffix}.json",
             platform,
             None if platform is None else f"platform-{suffix}",
         )

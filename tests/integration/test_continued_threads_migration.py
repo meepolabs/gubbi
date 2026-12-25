@@ -69,7 +69,7 @@ class SchemaSnapshot:
     constraints: frozenset[str]
 
 
-_AT_HEAD = SchemaSnapshot(
+_AT_REVISION = SchemaSnapshot(
     columns=EXPECTED_COLUMNS,
     indexes={
         "conversations_topic_id_slug_mcp_key": _TITLE_PARTIAL_INDEX,
@@ -242,14 +242,14 @@ async def _read_watermarks(dsn: str, ids: list[int]) -> dict[int, int | None]:
 
 @pytest_asyncio.fixture(scope="module", loop_scope="session")
 async def round_trip() -> AsyncIterator[RoundTrip]:
-    """Upgrade to head, step back one revision, plant rows, and upgrade again."""
+    """Upgrade to this revision, step back one revision, plant rows, and upgrade again."""
     async with _scratch_database() as dsn:
-        await _alembic_off_the_loop(dsn, "upgrade", "head")
+        await _alembic_off_the_loop(dsn, "upgrade", _REVISION)
         after_first_upgrade = await _snapshot(dsn)
         await _alembic_off_the_loop(dsn, "downgrade", _PREVIOUS_REVISION)
         after_downgrade = await _snapshot(dsn)
         planted = await _plant_backfill_rows(dsn)
-        await _alembic_off_the_loop(dsn, "upgrade", "head")
+        await _alembic_off_the_loop(dsn, "upgrade", _REVISION)
         after_second_upgrade = await _snapshot(dsn)
         watermarks = await _read_watermarks(dsn, [c.conversation_id for c in planted.values()])
         yield RoundTrip(
@@ -265,7 +265,7 @@ async def round_trip() -> AsyncIterator[RoundTrip]:
 def test_upgrade_replaces_the_title_constraint_and_adds_columns_and_index(
     round_trip: RoundTrip, stage: str
 ) -> None:
-    assert getattr(round_trip, stage) == _AT_HEAD
+    assert getattr(round_trip, stage) == _AT_REVISION
 
 
 def test_downgrade_restores_the_title_constraint_and_drops_the_additions(
@@ -296,7 +296,7 @@ def test_backfill_sets_the_watermark_only_on_processed_threads_with_messages(
 @pytest.mark.asyncio(loop_scope="session")
 async def test_downgrade_refuses_two_same_title_synced_threads_in_one_topic() -> None:
     async with _scratch_database() as dsn:
-        await _alembic_off_the_loop(dsn, "upgrade", "head")
+        await _alembic_off_the_loop(dsn, "upgrade", _REVISION)
         conn = await asyncpg.connect(dsn, timeout=5)
         try:
             user_id, topic_id = await _insert_user_topic(conn, "downgrade")
@@ -319,7 +319,7 @@ async def test_downgrade_refuses_two_same_title_synced_threads_in_one_topic() ->
     assert result.returncode != 0, "downgrade must refuse rows the restored constraint rejects"
     assert "conversations_topic_id_slug_key" in result.stderr
     assert version == _REVISION
-    assert schema == _AT_HEAD, "a refused downgrade must roll back every step"
+    assert schema == _AT_REVISION, "a refused downgrade must roll back every step"
 
 
 async def _insert_job(
@@ -359,7 +359,7 @@ async def test_upgrade_refuses_while_an_extraction_job_is_running_and_succeeds_a
         finally:
             await conn.close()
 
-        refused = await asyncio.to_thread(_run_alembic, dsn, "upgrade", "head")
+        refused = await asyncio.to_thread(_run_alembic, dsn, "upgrade", _REVISION)
         version_after_refusal = await _version(dsn)
         schema_after_refusal = await _snapshot(dsn)
 
@@ -370,7 +370,7 @@ async def test_upgrade_refuses_while_an_extraction_job_is_running_and_succeeds_a
             )
         finally:
             await conn.close()
-        accepted = await asyncio.to_thread(_run_alembic, dsn, "upgrade", "head")
+        accepted = await asyncio.to_thread(_run_alembic, dsn, "upgrade", _REVISION)
         watermarks = await _read_watermarks(dsn, [conversation_id])
         schema_after_upgrade = await _snapshot(dsn)
 
@@ -379,7 +379,7 @@ async def test_upgrade_refuses_while_an_extraction_job_is_running_and_succeeds_a
     assert version_after_refusal == _PREVIOUS_REVISION
     assert schema_after_refusal == _AT_PREVIOUS
     assert accepted.returncode == 0, accepted.stderr
-    assert schema_after_upgrade == _AT_HEAD
+    assert schema_after_upgrade == _AT_REVISION
     assert watermarks == {conversation_id: 1}
 
 

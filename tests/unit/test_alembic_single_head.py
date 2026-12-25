@@ -25,7 +25,7 @@ from alembic.script import ScriptDirectory
 pytestmark = pytest.mark.unit
 
 
-_EXPECTED_HEAD = "0007_continued_threads"
+_EXPECTED_HEAD = "0008_conversation_kind"
 
 
 def _alembic_config() -> Config:

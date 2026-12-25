@@ -91,10 +91,10 @@ async def _insert_jobs(
             WITH convs AS (
                 INSERT INTO conversations
                     (topic_id, user_id, title_encrypted, title_nonce, slug, source,
-                     summary_encrypted, summary_nonce, message_count, json_path)
+                     summary_encrypted, summary_nonce, message_count)
                 SELECT $1, $2, 'title'::bytea, 'nonce_title1'::bytea,
                        'conv-' || gen_random_uuid(), 'chatgpt',
-                       'summary'::bytea, 'nonce_summ12'::bytea, 0, 'x.json'
+                       'summary'::bytea, 'nonce_summ12'::bytea, 0
                 FROM generate_series(1, $3) AS g(n)
                 RETURNING id
             ), numbered AS (

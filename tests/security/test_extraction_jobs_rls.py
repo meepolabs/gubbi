@@ -76,11 +76,11 @@ async def conversation_for_a(admin_pool: asyncpg.Pool, rls_test_users: tuple[UUI
             INSERT INTO conversations
                 (topic_id, user_id, title_encrypted, title_nonce, slug, source,
                  summary_encrypted, summary_nonce, tags, participants,
-                 message_count, created_at, updated_at, json_path, search_vector)
+                 message_count, created_at, updated_at, search_vector)
             VALUES ($1, $2,
                     'dummytitle'::bytea, 'nonce_title1'::bytea,
                     'rls-test-conv', 'chatgpt', 'dummysum'::bytea, 'nonce_summ12'::bytea,
-                    '{}', '{}', 0, now(), now(), 'rls-test.json',
+                    '{}', '{}', 0, now(), now(),
                     to_tsvector('english', 'rls test conversation'))
             RETURNING id
             """,

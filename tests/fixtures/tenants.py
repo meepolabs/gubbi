@@ -150,10 +150,9 @@ async def seed_for(
                 INSERT INTO conversations
                     (topic_id, user_id, title_encrypted, title_nonce, slug, source,
                      summary_encrypted, summary_nonce, tags,
-                     participants, message_count, created_at, updated_at, json_path,
-                     search_vector)
-                VALUES ($1, $2, $3, $4, $5, 'claude', $6, $7, $8, $9, $10, $11, $11, $12,
-                        to_tsvector('english', $13))
+                     participants, message_count, created_at, updated_at, search_vector)
+                VALUES ($1, $2, $3, $4, $5, 'claude', $6, $7, $8, $9, $10, $11, $11,
+                        to_tsvector('english', $12))
                 RETURNING id
                 """,
                 topic_id,
@@ -167,7 +166,6 @@ async def seed_for(
                 ["user", "assistant"],
                 n_messages,
                 now,
-                f"conversations_json/{uuid4()}.json",
                 f"{title_plain} {summary_plain}".strip(),
             )
             for i in range(n_messages):

@@ -56,9 +56,9 @@ async def _insert(pool: asyncpg.Pool, seed: TenantSeed, job: Job) -> UUID:
             """
             INSERT INTO conversations
                 (topic_id, user_id, title_encrypted, title_nonce, slug, source,
-                 summary_encrypted, summary_nonce, message_count, json_path)
+                 summary_encrypted, summary_nonce, message_count)
             VALUES ($1, $2, 'title'::bytea, 'nonce_title1'::bytea, $3, 'chatgpt',
-                    'summary'::bytea, 'nonce_summ12'::bytea, 0, 'x.json')
+                    'summary'::bytea, 'nonce_summ12'::bytea, 0)
             RETURNING id
             """,
             seed.topic_id,

@@ -68,11 +68,11 @@ async def conversation_id(
             INSERT INTO conversations
                 (topic_id, user_id, title_encrypted, title_nonce, slug, source,
                  summary_encrypted, summary_nonce, tags, participants,
-                 message_count, created_at, updated_at, json_path, search_vector)
+                 message_count, created_at, updated_at, search_vector)
             VALUES ($1, $2,
                     'dummytitle'::bytea, 'nonce_title1'::bytea,
                     'test-conv', 'chatgpt', 'dummysum'::bytea, 'nonce_summ12'::bytea,
-                    '{}', '{}', 0, now(), now(), 'test.json',
+                    '{}', '{}', 0, now(), now(),
                     to_tsvector('english', 'test conversation'))
             RETURNING id
             """,

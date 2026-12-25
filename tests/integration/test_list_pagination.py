@@ -79,7 +79,7 @@ async def _seed_conversations_same_created_at(
     """Insert ``n`` conversations under ``topic_id`` sharing one ``created_at``.
 
     Mirrors the conversation insert in ``tests/fixtures/tenants.py``;
-    distinct slugs + json_paths via uuid4 satisfy the
+    distinct slugs via uuid4 satisfy the
     (topic_id, slug) unique constraint and the platform-id dedup
     index. Returns the ids in INSERT order.
     """
@@ -96,10 +96,9 @@ async def _seed_conversations_same_created_at(
                 INSERT INTO conversations
                     (topic_id, user_id, title_encrypted, title_nonce, slug, source,
                      summary_encrypted, summary_nonce, tags,
-                     participants, message_count, created_at, updated_at, json_path,
-                     search_vector)
-                VALUES ($1, $2, $3, $4, $5, 'claude', $6, $7, $8, $9, $10, $11, $11, $12,
-                        to_tsvector('english', $13))
+                     participants, message_count, created_at, updated_at, search_vector)
+                VALUES ($1, $2, $3, $4, $5, 'claude', $6, $7, $8, $9, $10, $11, $11,
+                        to_tsvector('english', $12))
                 RETURNING id
                 """,
                 topic_id,
@@ -113,7 +112,6 @@ async def _seed_conversations_same_created_at(
                 ["user", "assistant"],
                 0,
                 fixed_now,
-                f"conversations_json/{uuid4()}.json",
                 f"{title_plain} {summary_plain}",
             )
             ids.append(int(conv_id))

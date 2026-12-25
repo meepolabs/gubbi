@@ -158,8 +158,8 @@ async def _seed_conversation(
         INSERT INTO conversations
             (topic_id, user_id, title_encrypted, title_nonce, slug, source,
              summary_encrypted, summary_nonce, tags, participants,
-             message_count, created_at, updated_at, json_path)
-        VALUES ($1, $2, $3, $4, $5, 'claude', $6, $7, $8, $9, 0, now(), now(), $10)
+             message_count, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, 'claude', $6, $7, $8, $9, 0, now(), now())
         """,
         topic_id,
         user_id,
@@ -170,7 +170,6 @@ async def _seed_conversation(
         _NONCE,
         ["seed"],
         ["user", "assistant"],
-        f"conversations_json/{uuid4()}.json",
     )
 
 
