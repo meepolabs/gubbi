@@ -16,7 +16,7 @@ from starlette.responses import JSONResponse
 
 from gubbi.auth.scope import SCOPE_GRANTS, check_scope
 from gubbi.auth.strategies import AuthRejected, AuthResult, AuthStrategy
-from gubbi.auth_context import current_token_scopes, current_user_id
+from gubbi.auth_context import current_client_name, current_token_scopes, current_user_id
 
 if TYPE_CHECKING:
     from starlette.types import ASGIApp, Receive, Scope, Send
@@ -128,8 +128,10 @@ class BearerAuthMiddleware:
 
         token_reset = current_user_id.set(result.user_id)
         scope_reset = current_token_scopes.set(result.scopes)
+        client_reset = current_client_name.set(result.client_name)
         try:
             await self.app(scope, receive, send)
         finally:
             current_user_id.reset(token_reset)
             current_token_scopes.reset(scope_reset)
+            current_client_name.reset(client_reset)

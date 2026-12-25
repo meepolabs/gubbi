@@ -91,6 +91,7 @@ class AuthResult:
 
     user_id: UUID
     scopes: frozenset[str]
+    client_name: str | None = None
 
 
 class AuthStrategy(Protocol):

@@ -26,6 +26,8 @@ DAY = date(2026, 6, 1)
 OTHER_DAY = date(2026, 6, 2)
 UNQUERIED_DAY = date(2026, 6, 3)
 CLIENT = "claude"
+CLAUDE_APPS = ("claude_ai", "claude_code", "claude_desktop")
+UNMAPPED = "some_new_app"
 EMBEDDING = [1.0] + [0.0] * 383
 
 
@@ -119,6 +121,10 @@ async def planted(
             "other_client": await _plant_entry(
                 conn, cipher, seed_a, content="other client", client="chatgpt"
             ),
+            **{
+                name: await _plant_entry(conn, cipher, seed_a, content=name, client=name)
+                for name in (*CLAUDE_APPS, "cursor", UNMAPPED)
+            },
             "other_day": await _plant_entry(conn, cipher, seed_a, content="day two", day=OTHER_DAY),
             "unqueried_day": await _plant_entry(
                 conn, cipher, seed_a, content="day three", day=UNQUERIED_DAY
@@ -166,6 +172,7 @@ async def test_returns_exactly_the_eligible_rows_for_the_queried_dates(
         ids["other_day"],
         ids["other_summary"],
         ids["unembedded"],
+        *(ids[name] for name in CLAUDE_APPS),
     }
 
 
@@ -191,9 +198,30 @@ async def test_honours_the_date_set(
 @pytest.mark.parametrize(
     ("client", "included", "excluded"),
     [
-        pytest.param(CLIENT, {"same_client", "null_client"}, {"other_client"}, id="claude"),
-        pytest.param("chatgpt", {"other_client", "null_client"}, {"same_client"}, id="chatgpt"),
-        pytest.param(None, {"null_client"}, {"same_client", "other_client"}, id="none"),
+        pytest.param(
+            CLIENT,
+            {"same_client", "null_client", *CLAUDE_APPS},
+            {"other_client", "cursor", UNMAPPED},
+            id="claude",
+        ),
+        pytest.param(
+            "chatgpt",
+            {"other_client", "null_client"},
+            {"same_client", *CLAUDE_APPS, "cursor", UNMAPPED},
+            id="chatgpt",
+        ),
+        pytest.param(
+            UNMAPPED,
+            {UNMAPPED, "null_client"},
+            {"same_client", "other_client", *CLAUDE_APPS, "cursor"},
+            id="unmapped",
+        ),
+        pytest.param(
+            None,
+            {"null_client"},
+            {"same_client", "other_client", *CLAUDE_APPS, "cursor", UNMAPPED},
+            id="none",
+        ),
     ],
 )
 async def test_applies_the_client_or_null_rule(
@@ -208,6 +236,21 @@ async def test_applies_the_client_or_null_rule(
 
     assert {planted.ids[name] for name in included} <= set(found)
     assert not {planted.ids[name] for name in excluded} & set(found)
+
+
+async def test_reports_the_platform_name_for_every_app_of_the_platform(
+    app_pool: asyncpg.Pool, cipher: ContentCipher, planted: _Planted
+) -> None:
+    found = await _neighbours(app_pool, cipher, planted, dates=[DAY])
+
+    names = ("same_client", *CLAUDE_APPS, "null_client")
+    reported = {
+        name: found[planted.ids[name]].client for name in names if planted.ids[name] in found
+    }
+    assert reported == {
+        **dict.fromkeys(("same_client", *CLAUDE_APPS), CLIENT),
+        "null_client": None,
+    }
 
 
 async def test_excludes_own_summary_but_not_another_conversations_summary(

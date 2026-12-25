@@ -4,6 +4,8 @@
   ``user_scoped_connection`` for RLS enforcement).
 - ``current_token_scopes``: the set of OAuth scopes granted to the
   token (used by the ``@require_scope`` decorator).
+- ``current_client_name``: the AI app that sent the request, stored on the
+  entries it saves.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from uuid import UUID
 
 __all__: list[str] = [
     "AuthenticationError",
+    "current_client_name",
     "current_token_scopes",
     "current_user_id",
     "get_current_user_id",
@@ -26,6 +29,10 @@ current_user_id: ContextVar[UUID | None] = ContextVar("current_user_id", default
 current_token_scopes: ContextVar[frozenset[str] | None] = ContextVar(
     "current_token_scopes", default=None
 )
+
+# None means the app is not known. This is a label the app chose for itself, so
+# it must never decide access.
+current_client_name: ContextVar[str | None] = ContextVar("current_client_name", default=None)
 
 
 class AuthenticationError(RuntimeError):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+from dataclasses import replace
 from datetime import date, timedelta
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -219,6 +220,43 @@ async def test_persist_extraction_inserts_links_and_flags_per_dedupe_decision(
     assert embedded == 3
     assert stored_link == seeded_a.conversation_id
     assert entry_count == len(seeded_a.entry_ids) + 3
+
+
+@pytest.mark.parametrize(
+    ("stored_client", "is_repeat"),
+    [
+        pytest.param("claude_ai", True, id="same-platform-app"),
+        pytest.param("chatgpt", False, id="other-platform-app"),
+    ],
+)
+async def test_persist_extraction_suppresses_a_repeat_saved_by_an_app_of_the_same_platform(
+    app_pool: asyncpg.Pool,
+    admin_pool: asyncpg.Pool,
+    cipher: ContentCipher,
+    tenant_a: UUID,
+    stored_client: str,
+    is_repeat: bool,
+) -> None:
+    seed = await seed_for(admin_pool, tenant_a, topic_path="tenant-a/notes", n_entries=0)
+    today = date.today()
+    async with user_scoped_connection(app_pool, user_id=seed.user_id) as conn:
+        stored = await entry_repo.append(
+            conn,
+            cipher,
+            topic=seed.topic_path,
+            content="Bought a bike",
+            date=today.isoformat(),
+            client=stored_client,
+        )
+    run = replace(
+        _run(seed, None, [_candidate("Bought a bike", today)], [_basis(0)]), client="claude"
+    )
+
+    result = await _persist(app_pool, cipher, run)
+
+    assert result.suppressed == int(is_repeat)
+    assert result.linked_entry_ids == ((stored,) if is_repeat else ())
+    assert len(result.entry_ids) == int(not is_repeat)
 
 
 async def test_persist_extraction_leaves_an_already_linked_entry_alone(

@@ -1,5 +1,7 @@
 """Named timeout and limit constants for the gubbi package."""
 
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Final
 
 # -- HTTP / network timeouts ---------------------------------------------------
@@ -100,6 +102,17 @@ EXTRACTION_MIN_USER_CHARS: Final = 8
 # Conversation sources produced by automated or sub-agent sessions, which are
 # never extracted. Empty: no ingest source is automated today.
 AUTOMATED_EXTRACTION_SOURCES: Final[frozenset[str]] = frozenset()
+
+# -- Entry client names ---------------------------------------------------------
+
+# The app names stored on entries, by the conversation platform each app belongs
+# to. An app absent here (``cursor``, for one) belongs to no platform.
+CLIENT_NAMES_BY_PLATFORM: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
+    {
+        "claude": frozenset({"claude_ai", "claude_code", "claude_desktop"}),
+        "chatgpt": frozenset({"chatgpt"}),
+    }
+)
 
 # -- Extraction dedupe ----------------------------------------------------------
 

@@ -18,7 +18,7 @@ from gubbi.audit import (
     audited,
 )
 from gubbi.auth.scope import require_scope
-from gubbi.auth_context import current_user_id
+from gubbi.auth_context import current_client_name, current_user_id
 from gubbi.crypto.guard import require_cipher
 from gubbi.storage.exceptions import EntryNotFoundError, EntryTextTooLongError, TopicNotFoundError
 from gubbi.storage.repositories import entries as entry_repo
@@ -114,6 +114,7 @@ async def _journal_append_entry(
                 reasoning=reasoning,
                 tags=tags,
                 date=resolved_date,
+                client=current_client_name.get(),
             )
     except TopicNotFoundError:
         return not_found("Topic", topic)

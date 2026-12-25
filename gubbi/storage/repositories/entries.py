@@ -16,6 +16,7 @@ from gubbi_common.audit.sql import record_audit_async as record_audit
 from gubbi_common.audit.targets import TargetKind
 
 from gubbi.constants import (
+    CLIENT_NAMES_BY_PLATFORM,
     DEDUPE_PER_DAY_LOCK_MAX_DAYS,
     MAX_ENTRY_CONTENT_CHARS,
     MAX_ENTRY_REASONING_CHARS,
@@ -1326,7 +1327,7 @@ async def lock_dedupe_days(
     """Serialize extraction dedupe for ``user_id`` on ``dates`` until the transaction ends.
 
     A run inserts entries of its own client and reads as neighbours the
-    entries of its own client and of the unknown client (see
+    entries of its own client, of that client's apps and of the unknown client (see
     ``list_dedupe_neighbours``). Two runs conflict when one can insert an
     entry the other reads: same client, or one of them has no client. So each
     (user, day) gets an exclusive transaction-scoped advisory lock on the run's
@@ -1365,15 +1366,22 @@ async def list_dedupe_neighbours(
 ) -> list[DedupeNeighbour]:
     """Return live entries on any of ``dates`` that extraction dedupe compares against.
 
-    An entry qualifies when its client equals ``client`` or is NULL (entries
-    written before clients were recorded); with ``client=None`` only NULL-client
-    entries qualify. The summary entry of conversation
+    ``client`` is the platform of the extraction run. An entry qualifies when
+    its client is that platform, one of the platform's apps in
+    ``CLIENT_NAMES_BY_PLATFORM``, or NULL (unknown); with ``client=None`` only
+    NULL-client entries qualify. An app name missing from the map belongs to no
+    platform, so its entries are left out of every platform's run. Qualifying
+    entries report ``client`` itself, never the stored app name, and NULL stays
+    None. The summary entry of conversation
     ``exclude_conversation_id`` is left out. Entries without an embedding are
     returned with ``embedding=None`` so they can still match on text. Rows that
     fail to decrypt are logged and skipped. Ordered by id.
     """
     if not dates:
         return []
+    stored_names = (
+        [] if client is None else sorted({client, *CLIENT_NAMES_BY_PLATFORM.get(client, ())})
+    )
     rows = await conn.fetch(
         """
         SELECT e.id, e.date, e.client, e.content_encrypted, e.content_nonce,
@@ -1382,12 +1390,12 @@ async def list_dedupe_neighbours(
         LEFT JOIN entry_embeddings ee ON ee.entry_id = e.id
         WHERE e.deleted_at IS NULL
           AND e.date = ANY($1::date[])
-          AND (e.client IS NULL OR e.client = $2::text)
+          AND (e.client IS NULL OR e.client = ANY($2::text[]))
           AND e.conversation_id IS DISTINCT FROM $3::int
         ORDER BY e.id
         """,
         sorted(set(dates)),
-        client,
+        stored_names,
         exclude_conversation_id,
     )
     neighbours: list[DedupeNeighbour] = []
@@ -1411,7 +1419,7 @@ async def list_dedupe_neighbours(
                 id=int(r["id"]),
                 content=content,
                 date=r["date"],
-                client=r["client"],
+                client=None if r["client"] is None else client,
                 embedding=None if embedding is None else tuple(float(x) for x in embedding),
             )
         )

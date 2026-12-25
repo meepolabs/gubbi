@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
@@ -18,10 +20,12 @@ from gubbi.auth.hydra import (
 )
 from gubbi.auth.strategies import (
     ApiKeyStrategy,
+    AuthResult,
+    AuthStrategy,
     HydraStrategy,
     SelfHostStrategy,
 )
-from gubbi.auth_context import current_user_id
+from gubbi.auth_context import current_client_name, current_user_id
 from gubbi.middleware.auth import BearerAuthMiddleware
 
 TEST_API_KEY = "a" * 64  # 64-char key
@@ -498,6 +502,106 @@ class TestContextvarReset:
             await mw(scope, receive, send)
         assert seen_during_request == [TEST_SUB]  # proves set happened
         assert current_user_id.get() is None  # proves finally reset happened
+
+
+class _NamedClientStrategy:
+    name = "named_client"
+
+    async def authenticate(self, request: Any) -> AuthResult:
+        return AuthResult(
+            user_id=TEST_SUB, scopes=frozenset({"journal"}), client_name="claude_code"
+        )
+
+
+async def _receive() -> dict[str, Any]:
+    return {"type": "http.request", "body": b""}
+
+
+class TestClientName:
+    @pytest.mark.parametrize(
+        ("chunks", "crashes"),
+        [
+            pytest.param(1, False, id="single_body"),
+            pytest.param(3, False, id="streamed_body"),
+            pytest.param(1, True, id="downstream_raises_mid_response"),
+        ],
+    )
+    async def test_name_is_visible_until_the_response_ends_then_reset(
+        self, chunks: int, crashes: bool
+    ) -> None:
+        seen: list[str | None] = []
+
+        async def downstream(scope: dict, receive: Any, send: Any) -> None:
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            for index in range(chunks):
+                await asyncio.sleep(0)
+                seen.append(current_client_name.get())
+                more = index < chunks - 1
+                await send({"type": "http.response.body", "body": b"x", "more_body": more})
+            if crashes:
+                raise RuntimeError("downstream crash")
+
+        mw = BearerAuthMiddleware(downstream, strategies=[_NamedClientStrategy()])
+        expectation = (
+            pytest.raises(RuntimeError, match="downstream crash") if crashes else nullcontext()
+        )
+
+        with expectation:
+            await mw(_scope(), _receive, AsyncMock())
+
+        assert seen == ["claude_code"] * chunks
+        assert current_client_name.get() is None
+
+    @pytest.mark.parametrize(
+        ("strategy", "token"),
+        [
+            pytest.param(
+                ApiKeyStrategy(
+                    api_key=TEST_API_KEY,
+                    api_key_scopes=("journal",),
+                    operator_user_id=TEST_OP_ID,
+                ),
+                TEST_API_KEY,
+                id="api_key",
+            ),
+            pytest.param(
+                HydraStrategy(
+                    introspector=AsyncMock(
+                        spec=HydraIntrospector,
+                        introspect=AsyncMock(
+                            return_value=TokenClaims(sub=TEST_SUB, scope="journal", exp=9999999999)
+                        ),
+                    )
+                ),
+                TEST_TOKEN,
+                id="direct_hydra",
+            ),
+            pytest.param(
+                SelfHostStrategy(
+                    token_validator=AsyncMock(return_value=frozenset({"journal"})),
+                    operator_user_id=TEST_OP_ID,
+                ),
+                "selfhost-token",
+                id="self_host",
+            ),
+        ],
+    )
+    async def test_login_without_a_name_hides_a_name_left_in_the_context(
+        self, strategy: AuthStrategy, token: str
+    ) -> None:
+        seen: list[str | None] = []
+
+        async def downstream(scope: dict, receive: Any, send: Any) -> None:
+            seen.append(current_client_name.get())
+
+        mw = BearerAuthMiddleware(downstream, strategies=[strategy])
+        leftover = current_client_name.set("chatgpt")
+        try:
+            await mw(_scope(auth_header=f"Bearer {token}"), _receive, AsyncMock())
+        finally:
+            current_client_name.reset(leftover)
+
+        assert seen == [None]
 
 
 class TestNonHttpScope:
