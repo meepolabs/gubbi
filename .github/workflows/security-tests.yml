@@ -42,9 +42,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install Poetry
-        uses: snok/install-poetry@76e04a911780d5b312d89783f7b1cd627778900a # v1.4.1
-        with:
-          version: 2.4.1
+        uses: ./.github/actions/install-poetry
       - name: Verify poetry.lock matches pyproject.toml
         run: poetry check --lock
       - run: poetry install --no-interaction --no-root --only ci-tools
@@ -80,11 +78,9 @@ jobs:
           python-version: "3.12"
 
       - name: Install Poetry
-        uses: snok/install-poetry@76e04a911780d5b312d89783f7b1cd627778900a # v1.4.1
+        uses: ./.github/actions/install-poetry
         with:
-          version: 2.4.1
-          virtualenvs-create: true
-          virtualenvs-in-project: true
+          virtualenvs-in-project: "true"
 
       - name: Verify poetry.lock matches pyproject.toml
         run: poetry check --lock
@@ -205,11 +201,9 @@ jobs:
           python-version: "3.12"
 
       - name: Install Poetry
-        uses: snok/install-poetry@76e04a911780d5b312d89783f7b1cd627778900a # v1.4.1
+        uses: ./.github/actions/install-poetry
         with:
-          version: 2.4.1
-          virtualenvs-create: true
-          virtualenvs-in-project: true
+          virtualenvs-in-project: "true"
 
       - name: Verify poetry.lock matches pyproject.toml
         run: poetry check --lock

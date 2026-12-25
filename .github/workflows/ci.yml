@@ -43,11 +43,9 @@ jobs:
           python-version: "3.12"
 
       - name: Install Poetry
-        uses: snok/install-poetry@76e04a911780d5b312d89783f7b1cd627778900a # v1.4.1
+        uses: ./.github/actions/install-poetry
         with:
-          version: 2.4.1
-          virtualenvs-create: true
-          virtualenvs-in-project: true
+          virtualenvs-in-project: "true"
 
       # Runs on a cache hit too: the cache is keyed on poetry.lock alone, so a
       # pyproject.toml edited without relocking would otherwise go unnoticed.
@@ -86,8 +84,9 @@ jobs:
   # installs. The Dockerfile installs Poetry from a pip-compile lock of Poetry
   # plus its transitive dependencies; bumps move only the `poetry` pin (with
   # the Dockerfile's POETRY_VERSION) while the transitive pins stay frozen, so
-  # a Poetry release whose metadata conflicts with a frozen pin would otherwise
-  # first fail at image build time on deploy. No other job builds the image.
+  # a Poetry release's metadata can conflict with a frozen pin. The
+  # install-poetry action installs the same lock on the runner's Python; only
+  # this job installs it in the image's base, and no job builds the image.
   #
   # The first step skips the install when the diff from the base touches none
   # of the paths the decision script watches, and runs it whenever the base

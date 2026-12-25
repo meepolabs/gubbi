@@ -60,7 +60,7 @@
 			"enabled": false
 		},
 		{
-			"description": "Keep every Poetry pin (install-poetry input, pip install, cache keys, Dockerfile POETRY_VERSION) in one PR so they cannot drift apart",
+			"description": "Keep every Poetry pin (poetry-requirements.txt, cache keys, Dockerfile POETRY_VERSION) in one PR so they cannot drift apart",
 			"matchPackageNames": ["poetry"],
 			"groupName": "poetry",
 			"groupSlug": "poetry"
@@ -87,13 +87,12 @@
 	"customManagers": [
 		{
 			"customType": "regex",
-			"description": "Poetry pins the github-actions manager cannot see: pip install, the venv cache keys that embed the version, and POETRY_VERSION in Dockerfiles (the install-poetry input is handled by github-actions)",
+			"description": "Poetry pins no built-in manager sees: the venv cache keys that embed the version, and POETRY_VERSION in Dockerfiles (the pin in poetry-requirements.txt is handled by pip_requirements)",
 			"managerFilePatterns": [
 				"/(^|/)\\.github/workflows/[^/]+\\.ya?ml$/",
 				"/(^|/)Dockerfile[^/]*$/"
 			],
 			"matchStrings": [
-				"pip install poetry==(?<currentValue>\\d+\\.\\d+\\.\\d+)",
 				"key:\\s*venv-[^\\n]*?-poetry(?<currentValue>\\d+\\.\\d+\\.\\d+)-",
 				"\\bPOETRY_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)"
 			],

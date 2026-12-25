@@ -20,6 +20,7 @@ pytestmark = pytest.mark.unit
 
 _ROOT = Path(__file__).resolve().parents[2]
 _WORKFLOWS = _ROOT / ".github" / "workflows"
+_POETRY_REQUIREMENTS = _ROOT / "deployment" / "poetry-requirements.txt"
 _PYTHON_VERSION_SEGMENT = "-py${{ steps.setup-python.outputs.python-version }}-"
 _CACHE_ACTION = "actions/cache@"
 
@@ -52,15 +53,11 @@ def _venv_cache_steps() -> list[Any]:
     return found
 
 
-def _poetry_version_in_installs() -> set[str]:
-    versions = set()
-    for path in _WORKFLOWS.glob("*.yml"):
-        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
-        for job in (workflow.get("jobs") or {}).values():
-            for step in job.get("steps", []):
-                if str(step.get("uses", "")).startswith("snok/install-poetry@"):
-                    versions.add(str(step["with"]["version"]))
-    return versions
+def _pinned_poetry_version() -> str:
+    """The version CI installs: the install-poetry action reads this same file."""
+    pins = re.findall(r"^poetry==(\S+)", _POETRY_REQUIREMENTS.read_text(encoding="utf-8"), re.M)
+    assert len(pins) == 1, f"expected one poetry pin, found {pins}"
+    return str(pins[0])
 
 
 def test_every_lockfile_venv_cache_is_found() -> None:
@@ -78,4 +75,4 @@ def test_cache_key_matches_renovates_poetry_regex(where: str, step: dict[str, An
     match = _renovate_cache_key_regex().search(f"key: {step['with']['key']}\n")
 
     assert match is not None, f"{where}: Renovate cannot see the Poetry pin in this key"
-    assert {match.group("currentValue")} == _poetry_version_in_installs(), where
+    assert match.group("currentValue") == _pinned_poetry_version(), where

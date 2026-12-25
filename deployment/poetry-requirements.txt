@@ -1,4 +1,4 @@
-# Poetry and its full dependency closure, hash-pinned for the image build.
+# Poetry and its full dependency closure, hash-pinned for the image build and CI.
 # Installed into Poetry's own venv, never into the app venv. The poetry pin
 # must equal POETRY_VERSION in the Dockerfile; the build fails if they differ.
 #

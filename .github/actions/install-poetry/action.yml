@@ -1,0 +1,27 @@
+name: install-poetry
+description: Install the hash-pinned Poetry closure into its own venv and put only the poetry command on PATH.
+inputs:
+  virtualenvs-in-project:
+    description: Create project virtualenvs at .venv, where the cache steps expect them.
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Install Poetry
+      shell: bash
+      env:
+        VIRTUALENVS_IN_PROJECT: ${{ inputs.virtualenvs-in-project }}
+      run: |
+        set -euo pipefail
+        home="$RUNNER_TEMP/poetry"
+        python -m venv "$home/venv"
+        "$home/venv/bin/pip" install --disable-pip-version-check --no-cache-dir \
+          --require-hashes --only-binary=:all: \
+          -r "$GITHUB_ACTION_PATH/../../../deployment/poetry-requirements.txt"
+        # Only the entry point goes on PATH: the venv's own python there would
+        # shadow the one actions/setup-python selected.
+        mkdir -p "$home/bin"
+        ln -s "$home/venv/bin/poetry" "$home/bin/poetry"
+        echo "$home/bin" >> "$GITHUB_PATH"
+        echo "POETRY_VIRTUALENVS_IN_PROJECT=$VIRTUALENVS_IN_PROJECT" >> "$GITHUB_ENV"
+        "$home/bin/poetry" --version
