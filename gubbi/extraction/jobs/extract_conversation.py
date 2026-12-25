@@ -57,7 +57,7 @@ from gubbi.extraction.pipeline import (
 )
 from gubbi.extraction.retry_policy import ErrorCode
 from gubbi.extraction.slice_run import RunSlice, advance_or_raise, load_run_slice, skip_reason
-from gubbi.storage.exceptions import ConversationNotFoundError
+from gubbi.storage.exceptions import ConversationNotFoundError, TopicNotFoundError
 from gubbi.storage.repositories import conversations as conv_repo
 from gubbi.storage.repositories import extraction_jobs
 from gubbi.storage.repositories import topics as topic_repo
@@ -67,11 +67,16 @@ from gubbi.telemetry.attrs import (
     SpanNames,
     safe_set_attributes,
 )
-from gubbi.telemetry.sanitized_errors import record_exception_sanitized, safe_error_fields
+from gubbi.telemetry.sanitized_errors import (
+    _chain,
+    is_driver_caused,
+    record_exception_sanitized,
+    safe_error_fields,
+)
 from gubbi.validation import harden_llm_topic_path, local_today
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Awaitable, Callable, Sequence
 
     import asyncpg
 
@@ -200,6 +205,45 @@ def _classify_error(exc: BaseException) -> ErrorCode:
         if isinstance(cause, error_class):
             return code
     return ErrorCode.INTERNAL_ERROR
+
+
+class ExtractionRunError(Exception):
+    """A failed run, named by the class and SQLSTATE of its error instead of its text."""
+
+
+def _loggable(exc: BaseException) -> BaseException:
+    """The error to hand to Arq, which logs its text, its traceback and its chain.
+
+    A database or missing-topic error, or one with either in its chain, is
+    replaced by an unchained stand-in with the same stack frames; a
+    cancellation stays a cancellation. Any other error is returned as it is.
+    """
+    if not is_driver_caused(exc) and not any(
+        isinstance(link, TopicNotFoundError) for link in _chain(exc)
+    ):
+        return exc
+    stand_in: BaseException
+    if isinstance(exc, asyncio.CancelledError):
+        stand_in = asyncio.CancelledError(*exc.args)
+    else:
+        fields = safe_error_fields(exc)
+        stand_in = ExtractionRunError(" ".join(f"{key}={value}" for key, value in fields.items()))
+    return stand_in.with_traceback(exc.__traceback__)
+
+
+def _raises_loggable_errors[**P, T](job: Callable[P, Awaitable[T]]) -> Callable[P, Awaitable[T]]:
+    """Make ``job`` raise every error as :func:`_loggable` returns it."""
+
+    @functools.wraps(job)
+    async def run(*args: P.args, **kwargs: P.kwargs) -> T:
+        try:
+            return await job(*args, **kwargs)
+        except (Exception, asyncio.CancelledError) as exc:
+            failure = _loggable(exc)
+        # Raised outside the except block so the original error is not its context.
+        raise failure
+
+    return run
 
 
 # ---------------------------------------------------------------------------
@@ -574,6 +618,7 @@ async def _persist(
 # ---------------------------------------------------------------------------
 
 
+@_raises_loggable_errors
 async def extract_conversation(
     ctx: ExtractionContext,
     conversation_id: int,
@@ -636,6 +681,10 @@ async def extract_conversation(
         Summary dict with topic_path, entries_created, input_tokens,
         output_tokens, cents_spent, and skipped (True when nothing was
         persisted: already processed, a rule skip, or nothing to record).
+
+    Raises:
+        ExtractionRunError: in place of a database or missing-topic error.
+            Every other error is raised as it is.
     """
     user_uuid = user_id if isinstance(user_id, UUID) else UUID(user_id)
     extraction_attempt_id = str(uuid4())
@@ -739,7 +788,6 @@ async def _run_job(ctx: ExtractionContext, job: _Job, user_id: str, job_id: str)
             "Extraction complete",
             user_id=user_id,
             conversation_id=job.conversation_id,
-            topic_path=result["topic_path"],
             entries_created=result["entries_created"],
             unmetered_calls=job.ledger.spend.unmetered_calls,
         )

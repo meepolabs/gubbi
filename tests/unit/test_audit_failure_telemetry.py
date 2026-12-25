@@ -738,7 +738,9 @@ class TestExtractionJobSpan:
                     AsyncMock(side_effect=_planted_driver_error()),
                 )
             )
-            stack.enter_context(pytest.raises(asyncpg.exceptions.InsufficientPrivilegeError))
+            stack.enter_context(
+                pytest.raises(job_module.ExtractionRunError, match="InsufficientPrivilegeError")
+            )
             await job_module.extract_conversation(ctx, 4242, _EXTRACTION_USER, _EXTRACTION_JOB)
 
         # Assert

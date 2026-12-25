@@ -513,4 +513,6 @@ class WorkerSettings:
     keep_result = 0
     max_tries = 1
     retry_jobs = False
+    # Each run logs its own outcome, so Arq does not log the return value too.
+    log_results = False
     poll_delay = 0.5
