@@ -208,7 +208,7 @@ async def test_insert_into_entries_with_foreign_user_id_rejected(
     """Scoped as A, INSERT INTO entries with user_id=B is rejected by WITH CHECK."""
     now = datetime.now(UTC)
     today = date.today()
-    # Encrypted shape post-0008; plaintext "cross-tenant pwn attempt" is encrypted
+    # Encrypted shape; plaintext "cross-tenant pwn attempt" is encrypted
     # with the seed cipher so the row is syntactically valid -- the RLS WITH CHECK
     # clause is what should reject it, not a missing-column error.
     from tests.fixtures.tenants import _SEED_CIPHER

@@ -160,7 +160,7 @@ def _decrypt_message_content(
     """Return decrypted message content.
 
     Requires both ciphertext and nonce to be present. ``messages.content_encrypted``
-    and ``messages.content_nonce`` are NOT NULL post-0008, so both-NULL and
+    and ``messages.content_nonce`` are NOT NULL, so both-NULL and
     half-NULL alike indicate row corruption and raise ``DecryptionError``.
     """
     ct = row["content_encrypted"]

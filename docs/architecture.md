@@ -69,7 +69,7 @@ Prose fields are encrypted client-side with AES-256-GCM before they ever reach t
 
 Each encrypted value is paired with a 12-byte nonce in a sibling column. The first byte of the nonce encodes the master-key version, so multiple master keys can coexist for rotation. `ContentCipher.encrypt` always uses the highest-numbered key; `decrypt` selects the right key by the nonce-byte.
 
-Plaintext columns have been dropped (migrations 0008 for entries/messages, 0014 for conversations). The database only ever sees ciphertext + nonce -- not prose, not formatting, not exact word forms.
+There are no plaintext columns for these fields. The database only ever sees ciphertext + nonce -- not prose, not formatting, not exact word forms.
 
 ### Full-text search without plaintext
 
