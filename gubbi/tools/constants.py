@@ -23,14 +23,29 @@ BRIEFING_KEY_FACTS_QUERY: Final = "user identity preferences habits goals curren
 BRIEFING_KEY_FACTS_COUNT: Final = 7
 
 # Added to a briefing only when the journal is empty (no topics, no entries).
-# Tells the calling model to bootstrap the journal from what it already knows.
+# Tells the calling model to offer to start the journal from what it already knows.
+# The web onboarding prompt shares the same steps: change the two together.
 BRIEFING_SEED_INSTRUCTIONS: Final = (
-    "This journal is empty. Build the user's starting journal from what you already "
-    "know about them -- your own memory, their profile and preferences, and prior "
-    "context. If you know little, briefly ask 2-3 questions first. Create a handful of "
-    "starting topics with journal_create_topic and record what you learn with "
-    "journal_append_entry. This is a diary, not a dashboard: Gubbi acts, the journal "
-    "stores what matters."
+    "This journal is empty. Answer the user's message first, then offer in one line to start "
+    "their journal from what you already know about them. If they decline or ignore the "
+    "offer, drop it for this conversation. If they already asked you to start the journal, "
+    "skip the offer and follow their message. Once they accept, work in this order:\n"
+    "1. List what you already know about them from your memory, their profile and any past "
+    "chats you can search. One fact per line, grouped under the topics you would use. Only "
+    "what you really know: no guesses, and no passwords or other secrets. If you know "
+    "nothing, say so.\n"
+    "2. In the same message, ask them to correct, confirm or add to the list. Then ask at "
+    "most 3 one-line questions about what it is missing, such as what they are working on "
+    "now, what is coming up this month, who they mention most, or what they keep "
+    're-explaining to AIs. Tell them they can say "skip" to pass on the questions and save '
+    "the list as it is.\n"
+    "3. Stop and wait for their reply. Do not create or save anything from the list before "
+    "it.\n"
+    "4. After they reply, create several topics named after their own projects, people and "
+    "interests with journal_create_topic, and save each fact as its own entry with "
+    "journal_append_entry. Set the date when you know the exact day; otherwise put what you "
+    "know of the timing in the text. If there is nothing to save, save nothing.\n"
+    '5. End with a count of the saves that worked: "N entries across M topics".'
 )
 
 # Upper-bound cap for journal_read_topic n parameter -- prevents loading entire journal into memory

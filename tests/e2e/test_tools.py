@@ -1,5 +1,6 @@
 """Integration tests for MCP tools -- end-to-end through the tool layer."""
 
+import re
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -411,6 +412,7 @@ class TestTimeline:
         assert seed.strip()
         assert "journal_create_topic" in seed
         assert "journal_append_entry" in seed
+        assert set(re.findall(r"journal_\w+", seed)) <= tools.keys()
         assert seed.isascii()
 
         banned = [
