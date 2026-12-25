@@ -2,7 +2,7 @@
 
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -116,42 +116,179 @@ def _is_combining_mark(char: str) -> bool:
     return unicodedata.category(char).startswith("M")
 
 
-def _strip_short_text(value: str, *, punctuation: str) -> str:
-    """Keep text characters, spaces and ``punctuation``, without edge spaces.
+def _is_letter(char: str) -> bool:
+    return char != "" and unicodedata.category(char).startswith("L")
 
-    A combining mark left at the start or after a space has lost its base
+
+# Commas and semicolons that separate list items, per script. The middle dot
+# U+00B7 is not one of them: Catalan writes it inside words.
+_LIST_SEPARATORS = frozenset(
+    ",;"
+    "\u055d"  # Armenian
+    "\u060c\u061b\u204f\u2e41"  # Arabic, and the reversed forms used in Sindhi
+    "\u07f8"  # N'Ko
+    "\u1363\u1364"  # Ethiopic
+    "\u1802\u1808"  # Mongolian, Manchu
+    "\u3001\uff64\u30fb\uff65"  # ideographic comma and katakana middle dot, both widths
+    "\uff0c\uff1b"  # full-width
+    "\ufe10\ufe11\ufe14\ufe50\ufe51\ufe54"  # vertical and small forms
+    "\ua4fe"  # Lisu
+    "\ua60d"  # Vai
+    "\ua6f5\ua6f6"  # Bamum
+    "\U0001144d"  # Newa
+    "\U00016e97"  # Medefaidrin
+)
+_SPACE_CATEGORIES = frozenset({"Zs", "Zl", "Zp"})
+# Spaces that Unicode does not file under a space category.
+_OTHER_SPACES = frozenset("\t\n\r\u1361")
+# Stands for any separator while text is being cleaned.
+_SEPARATOR = "\n"
+_SPACE_RUN = re.compile(f"[ {_SEPARATOR}]+")
+
+_ZWNJ = "\u200c"
+_ZWJ = "\u200d"
+_JOINERS = frozenset({_ZWNJ, _ZWJ})
+_WITHOUT_JOINERS = str.maketrans("", "", _ZWNJ + _ZWJ)
+_VIRAMA_COMBINING_CLASS = 9
+_BENGALI_RA = "\u09b0"
+_BENGALI_VIRAMA = "\u09cd"
+_MALAYALAM_VIRAMA = "\u0d4d"
+# Consonant to the single letter that replaces consonant + virama + ZWJ.
+_MALAYALAM_CHILLUS = {
+    "\u0d23": "\u0d7a",
+    "\u0d28": "\u0d7b",
+    "\u0d30": "\u0d7c",
+    "\u0d32": "\u0d7d",
+    "\u0d33": "\u0d7e",
+}
+_LEGACY_CHILLU = re.compile(f"([{''.join(_MALAYALAM_CHILLUS)}]){_MALAYALAM_VIRAMA}{_ZWJ}")
+# Tibetan writes this dot between the syllables of one word.
+_TSHEG = "\u0f0b"
+_NON_BREAKING_TSHEG = "\u0f0c"
+
+
+def _replace_legacy_chillus(text: str) -> str:
+    return _LEGACY_CHILLU.sub(lambda match: _MALAYALAM_CHILLUS[match[1]], text)
+
+
+def _is_separator(char: str) -> bool:
+    return char != " " and (
+        char in _LIST_SEPARATORS
+        or char in _OTHER_SPACES
+        or unicodedata.category(char) in _SPACE_CATEGORIES
+    )
+
+
+def _is_arabic_letter(char: str) -> bool:
+    return unicodedata.name(char, "").startswith("ARABIC LETTER") if char else False
+
+
+def _strip_short_text(value: str, *, punctuation: str) -> str:
+    """Keep text characters, joiners, tshegs, spaces and ``punctuation``, without edge spaces.
+
+    A separator becomes a space unless a space already stands beside it. A
+    combining mark left at the start or after a space has lost its base
     character (the keycap mark of an emoji, for example) and is dropped too.
     """
     kept: list[str] = []
-    for char in value:
-        if char != " " and char not in punctuation and not _is_text_char(char):
+    for raw_char in value:
+        char = _TSHEG if raw_char == _NON_BREAKING_TSHEG else raw_char
+        if _is_separator(char):
+            kept.append(_SEPARATOR)
             continue
-        if not kept and char == " ":
+        is_attached = char in _JOINERS or char == _TSHEG
+        if not (is_attached or char == " " or char in punctuation or _is_text_char(char)):
             continue
-        if (not kept or kept[-1] == " ") and _is_combining_mark(char):
+        if (is_attached or _is_combining_mark(char)) and (
+            not kept or kept[-1] in (" ", _SEPARATOR, _TSHEG)
+        ):
             continue
         kept.append(char)
-    return "".join(kept).rstrip(" ")
+    spaced = _SPACE_RUN.sub(lambda run: " " * max(1, run.group().count(" ")), "".join(kept))
+    return spaced.strip(" ")
+
+
+def _nearest_bases(chars: Iterable[str]) -> list[str]:
+    """Return, per position, the last character before it that is no mark or joiner."""
+    bases: list[str] = []
+    base = ""
+    for char in chars:
+        bases.append(base)
+        if char not in _JOINERS and not _is_combining_mark(char):
+            base = char
+    return bases
+
+
+def _is_joiner_spelling(joiner: str, before: str, after: str, bases: tuple[str, str]) -> bool:
+    """Return True where a joiner changes how a word is written.
+
+    ``before`` is the character before it and ``after`` the two that follow;
+    ``bases`` are the nearest characters on each side that are not marks.
+    """
+    if before and unicodedata.combining(before) == _VIRAMA_COMBINING_CLASS:
+        return _is_letter(after[:1])
+    if joiner == _ZWNJ:
+        return all(_is_arabic_letter(base) for base in bases)
+    # Bengali ra + ya-phalaa: without the joiner the ra is drawn as a reph.
+    return before == _BENGALI_RA and after[:1] == _BENGALI_VIRAMA and _is_letter(after[1:2])
+
+
+def _drop_stranded_characters(text: str) -> str:
+    """Remove each joiner that changes no spelling and each tsheg not inside a word."""
+    bases_before = _nearest_bases(text)
+    bases_after = _nearest_bases(reversed(text))[::-1]
+    bare = text.translate(_WITHOUT_JOINERS)
+    bare_index = 0
+    kept: list[str] = []
+    has_joiner_since_base = False
+    for index, char in enumerate(text):
+        bases = (bases_before[index], bases_after[index])
+        if char in _JOINERS:
+            before = "".join(kept[-1:])
+            after = bare[bare_index : bare_index + 2]
+            if has_joiner_since_base or not _is_joiner_spelling(char, before, after, bases):
+                continue
+            has_joiner_since_base = True
+            kept.append(char)
+            continue
+        bare_index += 1
+        if char == _TSHEG and not all(base and _is_text_char(base) for base in bases):
+            continue
+        if not _is_combining_mark(char):
+            has_joiner_since_base = False
+        kept.append(char)
+    return "".join(kept)
 
 
 def _clean_short_text(value: str, *, punctuation: str) -> str:
-    """Return the NFC form of ``value`` reduced by ``_strip_short_text``."""
+    """Return ``value`` in NFC, reduced to the characters a title or label may hold."""
     # NFC on both sides of the strip: before, so that both spellings of a
     # character are kept or removed together; after, because a removal can
-    # leave a pair that composes.
-    composed = unicodedata.normalize("NFC", value[:_MAX_RAW_SHORT_TEXT_CHARS])
-    return unicodedata.normalize("NFC", _strip_short_text(composed, punctuation=punctuation))
+    # leave a pair that composes. Repeated until stable, because composing or
+    # reordering marks can strand a joiner. Only the first pass can replace a
+    # character without shortening the text, so the loop ends.
+    cleaned = unicodedata.normalize("NFC", value[:_MAX_RAW_SHORT_TEXT_CHARS])
+    while True:
+        stripped = _strip_short_text(cleaned, punctuation=punctuation)
+        reduced = _drop_stranded_characters(_replace_legacy_chillus(stripped))
+        composed = unicodedata.normalize("NFC", reduced)
+        if composed == cleaned:
+            return composed
+        cleaned = composed
 
 
 def sanitize_label(value: str, max_len: int = 50) -> str:
     """Sanitize a short label (source, tag, topic title).
 
     Keeps letters, decimal digits and combining marks of any script plus space,
-    dot, underscore and hyphen; removes everything else. The result is NFC, at
-    most ``max_len`` characters, has no edge spaces, and is unchanged by a
-    second pass. Returns an empty string if nothing remains.
+    dot, underscore and hyphen, plus the joiners and tshegs a spelling needs.
+    Turns other spaces and list commas into a space; removes everything else.
+    The result is NFC, at most ``max_len`` characters, has no edge spaces, and
+    is unchanged by a second pass. Returns an empty string if nothing remains.
     """
-    return _clean_short_text(value, punctuation="._-")[:max_len].rstrip(" ")
+    label = _clean_short_text(value, punctuation="._-")
+    # Cleaned again because the cut can strand a space or a joiner.
+    return label if len(label) <= max_len else _clean_short_text(label[:max_len], punctuation="._-")
 
 
 def clean_tags(tags: Sequence[str]) -> tuple[list[str], int]:
@@ -228,12 +365,13 @@ def validate_title(value: str) -> str:
     """Sanitize and validate a conversation or topic title.
 
     Keeps letters, decimal digits and combining marks of any script plus space,
-    hyphen and underscore; removes everything else. The result is NFC, 1-100
-    characters, and starts with a letter or digit.
+    hyphen and underscore, plus the joiners and tshegs a spelling needs. Turns
+    other spaces and list commas into a space; removes everything else. The
+    result is NFC, 1-100 characters, and starts with a letter or digit.
     """
     value = re.sub(r" {2,}", " ", _clean_short_text(value, punctuation="_-"))
     if len(value) > _MAX_TITLE_CHARS:
-        value = value[:_MAX_TITLE_CHARS].rstrip(" _-")
+        value = _clean_short_text(value[:_MAX_TITLE_CHARS].rstrip(" _-"), punctuation="_-")
     if not value or not _is_text_char(value[0]) or not _is_text_char(value[-1]):
         msg = (
             "Title could not be sanitized to a valid value. "
@@ -283,8 +421,13 @@ def is_future_date(value: str, timezone: str = "UTC") -> bool:
 
 
 def slugify(text: str) -> str:
-    """Convert text to a lowercase NFC slug: letters, digits and marks joined by hyphens."""
-    # Lowercasing can leave a pair that composes, so normalize again after it.
-    lowered = unicodedata.normalize("NFC", unicodedata.normalize("NFC", text).lower())
+    """Convert text to a lowercase NFC slug: letters, digits and marks joined by hyphens.
+
+    Joiners are left out, so a title typed with or without them has one slug.
+    """
+    composed = _replace_legacy_chillus(unicodedata.normalize("NFC", text))
+    # Lowercasing or leaving out a joiner can leave a pair that composes, so
+    # normalize again after both.
+    lowered = unicodedata.normalize("NFC", composed.translate(_WITHOUT_JOINERS).lower())
     separated = "".join(char if _is_text_char(char) else "-" for char in lowered)
     return re.sub(r"-{2,}", "-", separated).strip("-")

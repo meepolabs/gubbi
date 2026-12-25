@@ -22,6 +22,11 @@ from gubbi.validation import (
 
 # One title per script. Each is already NFC and holds only title characters.
 _TITLES_BY_SCRIPT = [
+    pytest.param("Garden plan 2025", id="english"),
+    pytest.param("Reunión del año en Málaga", id="spanish"),
+    pytest.param("Größe der Straße in Köln", id="german_sharp_s_and_umlauts"),
+    pytest.param("Мой новый дневник", id="russian_short_i"),
+    pytest.param("花园计划", id="chinese"),
     pytest.param("Résumé über Straße", id="accented_latin"),
     pytest.param("Tiếng Việt", id="stacked_accents"),
     pytest.param("हिन्दी बातचीत", id="hindi"),
@@ -29,6 +34,125 @@ _TITLES_BY_SCRIPT = [
     pytest.param("اجتماعٌ ٣", id="arabic_with_vowel_mark_and_digit"),
     pytest.param("ガーデンの計画 2025", id="japanese"),
     pytest.param("한국어", id="korean"),
+]
+
+# A separator between two words, per script, and the text with one plain space there.
+_SEPARATED_WORDS = [
+    pytest.param("work,home", "work home", id="english_comma"),
+    pytest.param("work;home", "work home", id="english_semicolon"),
+    pytest.param("1,000 users", "1 000 users", id="comma_inside_a_number"),
+    pytest.param("2024,2025", "2024 2025", id="comma_between_years"),
+    pytest.param("ideas,¿qué más?", "ideas qué más", id="spanish_comma"),
+    pytest.param("Größe,Maß", "Größe Maß", id="german_comma"),
+    pytest.param("мой,твой", "мой твой", id="russian_comma"),
+    pytest.param("work\thome", "work home", id="tab"),
+    pytest.param("work\nhome", "work home", id="line_feed"),
+    pytest.param("work\rhome", "work home", id="carriage_return"),
+    pytest.param("work\u00a0home", "work home", id="no_break_space"),
+    pytest.param("work\u2028home", "work home", id="line_separator"),
+    pytest.param("work\u2029home", "work home", id="paragraph_separator"),
+    pytest.param("計画\u3000会議", "計画 会議", id="japanese_ideographic_space"),
+    pytest.param("計画\u3001会議", "計画 会議", id="japanese_ideographic_comma"),
+    pytest.param("計画\uff64会議", "計画 会議", id="japanese_half_width_comma"),
+    pytest.param("ガーデン\u30fb計画", "ガーデン 計画", id="japanese_middle_dot"),
+    pytest.param("ガーデン\uff65計画", "ガーデン 計画", id="japanese_half_width_middle_dot"),
+    pytest.param("工作\uff0c家庭", "工作 家庭", id="chinese_full_width_comma"),
+    pytest.param("工作\uff1b家庭", "工作 家庭", id="chinese_full_width_semicolon"),
+    pytest.param("工作\ufe50家庭", "工作 家庭", id="chinese_small_comma"),
+    pytest.param("工作\ufe51家庭", "工作 家庭", id="chinese_small_ideographic_comma"),
+    pytest.param("工作\ufe54家庭", "工作 家庭", id="chinese_small_semicolon"),
+    pytest.param("工作\ufe10家庭", "工作 家庭", id="chinese_vertical_comma"),
+    pytest.param("工作\ufe11家庭", "工作 家庭", id="chinese_vertical_ideographic_comma"),
+    pytest.param("工作\ufe14家庭", "工作 家庭", id="chinese_vertical_semicolon"),
+    pytest.param("عمل\u060cبيت", "عمل بيت", id="arabic_comma"),
+    pytest.param("عمل\u061bبيت", "عمل بيت", id="arabic_semicolon"),
+    pytest.param("کار\u060cخانه", "کار خانه", id="persian_comma"),
+    pytest.param("کام\u060cگھر", "کام گھر", id="urdu_comma"),
+    pytest.param("ڪم\u2e41گھر", "ڪم گھر", id="sindhi_reversed_comma"),
+    pytest.param("ڪم\u204fگھر", "ڪم گھر", id="sindhi_reversed_semicolon"),
+    pytest.param("काम,घर", "काम घर", id="hindi_comma"),
+    pytest.param("වැඩ,ගෙදර", "වැඩ ගෙදර", id="sinhala_comma"),
+    pytest.param("งาน,บ้าน", "งาน บ้าน", id="thai_comma"),
+    pytest.param("\u0561\u055d\u0562", "\u0561 \u0562", id="armenian_comma"),
+    pytest.param("\u07ca\u07f8\u07cb", "\u07ca \u07cb", id="nko_comma"),
+    pytest.param("\u1230\u1361\u1208", "\u1230 \u1208", id="ethiopic_wordspace"),
+    pytest.param("\u1230\u1363\u1208", "\u1230 \u1208", id="ethiopic_comma"),
+    pytest.param("\u1230\u1364\u1208", "\u1230 \u1208", id="ethiopic_semicolon"),
+    pytest.param("\u1820\u1802\u1821", "\u1820 \u1821", id="mongolian_comma"),
+    pytest.param("\u1820\u1808\u1821", "\u1820 \u1821", id="mongolian_manchu_comma"),
+    pytest.param("\ua4d0\ua4fe\ua4d1", "\ua4d0 \ua4d1", id="lisu_comma"),
+    pytest.param("\ua500\ua60d\ua501", "\ua500 \ua501", id="vai_comma"),
+    pytest.param("\ua6a0\ua6f5\ua6a1", "\ua6a0 \ua6a1", id="bamum_comma"),
+    pytest.param("\ua6a0\ua6f6\ua6a1", "\ua6a0 \ua6a1", id="bamum_semicolon"),
+    pytest.param("\U0001140e\U0001144d\U0001140f", "\U0001140e \U0001140f", id="newa_comma"),
+    pytest.param("\U00016e40\U00016e97\U00016e41", "\U00016e40 \U00016e41", id="medefaidrin_comma"),
+]
+
+# The Tibetan dot between syllables stays inside a word and goes everywhere else.
+_TSHEG_CASES = [
+    pytest.param("བཀྲ\u0f0bཤིས", "བཀྲ\u0f0bཤིས", id="tibetan_between_syllables"),
+    pytest.param("བཀྲ\u0f0cཤིས", "བཀྲ\u0f0bཤིས", id="tibetan_non_breaking_form"),
+    pytest.param("ལོ\u0f0b༢༠", "ལོ\u0f0b༢༠", id="tibetan_before_a_digit"),
+    pytest.param("ཀ\u0f0b\u0f0bཁ", "ཀ\u0f0bཁ", id="tibetan_run_of_dots"),
+    pytest.param("\u0f0bབཀྲ\u0f0bཤིས\u0f0b", "བཀྲ\u0f0bཤིས", id="tibetan_at_both_ends"),
+    pytest.param("ཤིས\u0f0b བདེ", "ཤིས བདེ", id="tibetan_before_a_space"),
+    pytest.param("ང\u0f0b\u0f0d བདེ", "ང བདེ", id="tibetan_neighbor_removed"),
+]
+
+# Malayalam final letters typed in the older three-character way.
+_LEGACY_CHILLUS = [
+    pytest.param("അവന\u0d4d\u200d", "അവ\u0d7b", id="malayalam_n_at_the_end"),
+    pytest.param("ആണ\u0d4d\u200dകുട്ടി", "ആ\u0d7aകുട്ടി", id="malayalam_nn_inside_a_word"),
+    pytest.param("ചേര\u0d4d\u200dത്തല", "ചേ\u0d7cത്തല", id="malayalam_rr_inside_a_word"),
+    pytest.param("പാല\u0d4d\u200d കട", "പാ\u0d7d കട", id="malayalam_l_before_a_space"),
+    pytest.param("അവള\u0d4d\u200d", "അവ\u0d7e", id="malayalam_ll_at_the_end"),
+]
+
+# Words whose spelling needs an invisible joiner; every one is kept as typed.
+_JOINER_SPELLINGS = [
+    pytest.param("می\u200cخواهم", id="persian"),
+    pytest.param("کتاب\u200cها", id="persian_plural"),
+    pytest.param("می\u200cخواهم\u200cها", id="persian_two_in_one_word"),
+    pytest.param("خوب\u200cصورت", id="urdu"),
+    pytest.param("مُ\u200cخ", id="mark_before_the_joiner"),
+    pytest.param("م\u200c\u064fخ", id="mark_after_the_joiner"),
+    pytest.param("क्\u200cष", id="hindi_explicit_virama"),
+    pytest.param("क्\u200dष", id="hindi_half_form"),
+    pytest.param("ශ්\u200dරී ලංකා", id="sinhala"),
+    pytest.param("র\u200d\u09cd\u09afাম", id="bengali_ya_phalaa_after_ra"),
+]
+
+# A joiner that changes no spelling, and the text without it.
+_STRAY_JOINERS = [
+    pytest.param("wo\u200crk", "work", id="non_joiner_between_latin_letters"),
+    pytest.param("wo\u200drk", "work", id="joiner_between_latin_letters"),
+    pytest.param("計\u200c画", "計画", id="non_joiner_between_han_letters"),
+    pytest.param("می\u200dخواهم", "میخواهم", id="joiner_between_arabic_letters"),
+    pytest.param("می\u200cab", "میab", id="non_joiner_before_a_latin_letter"),
+    pytest.param("ab\u200cمی", "abمی", id="non_joiner_after_a_latin_letter"),
+    pytest.param("می\u200c٣", "می٣", id="non_joiner_before_a_digit"),
+    pytest.param("क\u200cष", "कष", id="non_joiner_without_a_virama"),
+    pytest.param("क\u200dष", "कष", id="joiner_without_a_virama"),
+    pytest.param("क्\u200d३", "क्३", id="joiner_after_virama_before_a_digit"),
+    pytest.param("\u200cمی", "می", id="at_the_start"),
+    pytest.param("می\u200c", "می", id="at_the_end"),
+    pytest.param("क्\u200d", "क्", id="after_virama_at_the_end"),
+    pytest.param("می\u200c خواهم", "می خواهم", id="before_a_space"),
+    pytest.param("می \u200cخواهم", "می خواهم", id="after_a_space"),
+    pytest.param("می \u200c\u064fخ", "می خ", id="after_a_space_with_a_mark"),
+    pytest.param("می\u200c\u060cخواهم", "می خواهم", id="before_a_separator"),
+    pytest.param("می\u200c\U0001f389 خ", "می خ", id="next_to_a_removed_emoji"),
+    pytest.param("a \U0001f468\u200d\U0001f4bb b", "a  b", id="in_an_emoji_sequence"),
+    pytest.param("می\u200c\u200cخواهم", "می\u200cخواهم", id="second_of_two"),
+    pytest.param("می\u200c\u064f\u200cخ", "می\u200c\u064fخ", id="second_around_a_mark"),
+    pytest.param("می\u200c\u200bخ", "می\u200cخ", id="only_the_removed_neighbor_goes"),
+    pytest.param("ক\u200d\u09cd\u09af", "ক\u09cd\u09af", id="bengali_not_after_ra"),
+    pytest.param("র\u200d\u09afক", "র\u09afক", id="bengali_without_a_virama"),
+    pytest.param("র\u200d\u09cd", "র\u09cd", id="bengali_virama_at_the_end"),
+    pytest.param("র\u200d\u09cd\u0964 ক", "র\u09cd ক", id="bengali_neighbor_removed"),
+    pytest.param("ക\u0d4d\u200d", "ക\u0d4d", id="malayalam_k_has_no_legacy_form"),
+    # The removed joiner lets the marks reorder, which parts the second from its virama.
+    pytest.param("क\u0951\u200c्\u200dष", "क्\u0951ष", id="virama_moves_away"),
 ]
 
 
@@ -198,6 +322,54 @@ class TestTitleValidation:
         first = validate_title(raw)
         assert validate_title(first) == first
 
+    @pytest.mark.parametrize(("raw", "expected"), _SEPARATED_WORDS)
+    def test_separator_between_words_becomes_a_space(self, raw: str, expected: str) -> None:
+        assert validate_title(raw) == expected
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            *_LEGACY_CHILLUS,
+            *_TSHEG_CASES,
+            pytest.param("¿Qué hacer mañana?", "Qué hacer mañana", id="spanish_opening_question"),
+            pytest.param("¡Feliz año!", "Feliz año", id="spanish_opening_exclamation"),
+            pytest.param(
+                "ബ" * 99 + "ന\u0d4d\u200d", "ബ" * 99 + "\u0d7b", id="chillu_fits_the_limit"
+            ),
+        ],
+    )
+    def test_script_specific_spelling(self, raw: str, expected: str) -> None:
+        title = validate_title(raw)
+        assert title == expected
+        assert validate_title(title) == title
+
+    @pytest.mark.parametrize("raw", _JOINER_SPELLINGS)
+    def test_keeps_a_joiner_that_changes_spelling(self, raw: str) -> None:
+        assert validate_title(raw) == raw
+        assert validate_title(unicodedata.normalize("NFD", raw)) == raw
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            pytest.param("ب" * 99 + "\u200cخ", "ب" * 99, id="cut_after_the_joiner"),
+            pytest.param(
+                "ক" * 98 + "র\u200d\u09cd\u09af", "ক" * 98 + "র", id="cut_after_a_bengali_joiner"
+            ),
+            pytest.param("ཀ" * 99 + "\u0f0bཁ", "ཀ" * 99, id="cut_after_a_tsheg"),
+            pytest.param("ب" * 98 + "\u200c\u064fخ", "ب" * 98 + "\u064f", id="cut_after_a_mark"),
+            pytest.param("क" * 98 + "्\u200dष", "क" * 98 + "्", id="cut_after_a_virama_joiner"),
+            pytest.param(
+                "ب" * 97 + "ا\u200c\u0653خ",
+                "ب" * 97 + "\u0622",
+                id="cut_leaves_a_pair_that_composes",
+            ),
+        ],
+    )
+    def test_cut_leaves_no_joiner_without_its_letter(self, raw: str, expected: str) -> None:
+        title = validate_title(raw)
+        assert title == expected
+        assert validate_title(title) == title
+
 
 class TestSanitizeLabel:
     """Label sanitization for frontmatter-safe values."""
@@ -245,6 +417,39 @@ class TestSanitizeLabel:
         first = sanitize_label(raw)
         assert first == expected
         assert sanitize_label(first) == first
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            *_SEPARATED_WORDS,
+            *_STRAY_JOINERS,
+            pytest.param("a, b", "a b", id="separator_before_a_space"),
+            pytest.param("a ,b", "a b", id="separator_after_a_space"),
+            pytest.param("a,\u3001\u3000b", "a b", id="run_of_separators"),
+            pytest.param("a\r\nb", "a b", id="line_break_pair"),
+            pytest.param("a,  b", "a  b", id="inner_run_of_spaces_after_a_separator"),
+            pytest.param("\u3000,a;\u3001", "a", id="separators_at_both_ends"),
+            pytest.param("a,\u0301b", "a b", id="mark_on_a_separator"),
+            pytest.param("a:b's [c]", "abs c", id="other_punctuation_removed"),
+            *_LEGACY_CHILLUS,
+            *_TSHEG_CASES,
+            pytest.param("\u1361\u1230\u1361", "\u1230", id="ethiopic_wordspace_at_both_ends"),
+            pytest.param("ཀ" * 49 + "\u0f0bཁ", "ཀ" * 49, id="cut_after_a_tsheg"),
+            pytest.param("ب" * 49 + "\u200cخ", "ب" * 49, id="cut_after_a_joiner"),
+        ],
+    )
+    def test_separators_and_stray_joiners_are_cleaned_in_one_pass(
+        self, raw: str, expected: str
+    ) -> None:
+        first = sanitize_label(raw)
+        assert first == expected
+        assert unicodedata.is_normalized("NFC", first)
+        assert sanitize_label(first) == first
+        assert sanitize_label(unicodedata.normalize("NFD", raw)) == expected
+
+    @pytest.mark.parametrize("raw", _JOINER_SPELLINGS)
+    def test_keeps_a_joiner_that_changes_spelling(self, raw: str) -> None:
+        assert sanitize_label(raw) == raw
 
 
 class TestSanitizeFreetext:
@@ -401,6 +606,17 @@ class TestSlugify:
     @pytest.mark.parametrize(
         ("raw", "expected"),
         [
+            pytest.param("Garden Plan, 2025", "garden-plan-2025", id="english"),
+            pytest.param("¿Qué hacer mañana?", "qué-hacer-mañana", id="spanish"),
+            pytest.param("Größe der Straße", "größe-der-straße", id="german"),
+            pytest.param("Gro\u0308\u00dfe", "größe", id="german_umlaut_as_two_characters"),
+            pytest.param("Мой Дневник", "мой-дневник", id="russian"),
+            pytest.param("Мои\u0306", "мой", id="russian_short_i_as_two_characters"),
+            pytest.param("اجتماع\u060cعمل", "اجتماع-عمل", id="arabic"),
+            pytest.param("工作\uff0c家庭", "工作-家庭", id="chinese"),
+            pytest.param("1,000 users", "1-000-users", id="comma_inside_a_number"),
+            pytest.param("\u1230\u1361\u1208", "\u1230-\u1208", id="ethiopic_wordspace"),
+            pytest.param("བཀྲ\u0f0cཤིས\u0f0b", "བཀྲ-ཤིས", id="tibetan"),
             pytest.param("Été à Paris", "été-à-paris", id="accented_latin"),
             pytest.param("ガーデンの 計画", "ガーデンの-計画", id="japanese"),
             pytest.param("हिन्दी बात", "हिन्दी-बात", id="hindi_keeps_marks"),
@@ -408,6 +624,12 @@ class TestSlugify:
     )
     def test_keeps_letters_of_any_script(self, raw: str, expected: str) -> None:
         assert slugify(raw) == expected
+
+    @pytest.mark.parametrize(("legacy", "single_letter"), _LEGACY_CHILLUS)
+    def test_both_malayalam_spellings_give_the_same_slug(
+        self, legacy: str, single_letter: str
+    ) -> None:
+        assert slugify(legacy) == slugify(single_letter) == single_letter.replace(" ", "-")
 
     @pytest.mark.parametrize("raw", _TITLES_BY_SCRIPT)
     def test_both_spellings_give_the_same_non_empty_slug(self, raw: str) -> None:
@@ -428,6 +650,18 @@ class TestSlugify:
         slug = slugify(raw)
         assert unicodedata.is_normalized("NFC", slug)
         assert slugify(slug) == slug
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            *_JOINER_SPELLINGS,
+            pytest.param("ا\u200c\u0653ب", id="pair_composes_without_the_joiner"),
+        ],
+    )
+    def test_joiner_makes_no_difference_to_the_slug(self, raw: str) -> None:
+        without = raw.replace("\u200c", "").replace("\u200d", "")
+        assert slugify(validate_title(raw)) == slugify(without)
+        assert slugify(raw) == unicodedata.normalize("NFC", without).replace(" ", "-")
 
 
 class TestHardenLLMTopicPath:
