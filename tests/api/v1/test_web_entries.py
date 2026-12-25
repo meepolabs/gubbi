@@ -15,6 +15,8 @@ Covers:
   content, reasoning and tags, 422 on empty body, move via topic_path, 404 on
   missing entry.
 - DELETE: soft-delete then idempotent 404.
+- Audit: which rows each PATCH and DELETE writes, and that a failed audit insert
+  undoes the mutation.
 - Move: happy path + audit row asserted; >100 ids -> 422; missing id -> 404.
 - RLS isolation: user B cannot read or mutate user A's entries.
 
@@ -26,7 +28,10 @@ need no DB -- FastAPI rejects before the handler touches the pool.
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 import asyncpg
@@ -210,6 +215,75 @@ async def _audit_rows(admin_conn: asyncpg.Connection, action: str) -> list[async
         action,
     )
     return rows
+
+
+async def _audit_log(admin_conn: asyncpg.Connection) -> list[dict[str, Any]]:
+    """Every audit row, oldest first, with its metadata decoded."""
+    rows = await admin_conn.fetch(
+        "SELECT actor_type, actor_id, action, target_type, target_kind, target_id, metadata"
+        " FROM audit_log ORDER BY id"
+    )
+    return [
+        {**row, "metadata": json.loads(row["metadata"])}
+        if isinstance(row["metadata"], str)
+        else dict(row)
+        for row in rows
+    ]
+
+
+def _entry_audit(action: str, entry_id: int) -> dict[str, Any]:
+    """The whole audit row expected for user A changing ``entry_id``."""
+    return {
+        "actor_type": "user",
+        "actor_id": str(_USER_A),
+        "action": action,
+        "target_type": "entry",
+        "target_kind": "entry",
+        "target_id": str(entry_id),
+        "metadata": {},
+    }
+
+
+def _move_audit(dest_id: int, dest_path: str) -> dict[str, Any]:
+    """The whole audit row expected for user A moving one entry."""
+    return {
+        "actor_type": "user",
+        "actor_id": str(_USER_A),
+        "action": "entry.moved",
+        "target_type": None,
+        "target_kind": "topic",
+        "target_id": str(dest_id),
+        "metadata": {"dest_path": dest_path, "entries_moved": 1},
+    }
+
+
+async def _stored_entry(
+    admin_conn: asyncpg.Connection, entry_id: int
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """The raw entry row and its raw embedding row (None when it has none)."""
+    entry = await admin_conn.fetchrow("SELECT * FROM entries WHERE id = $1", entry_id)
+    embedding = await admin_conn.fetchrow(
+        "SELECT embedding::text, indexed_at FROM entry_embeddings WHERE entry_id = $1", entry_id
+    )
+    assert entry is not None
+    return dict(entry), dict(embedding) if embedding is not None else None
+
+
+@asynccontextmanager
+async def _audit_insert_rejected(
+    admin_conn: asyncpg.Connection, action: str
+) -> AsyncIterator[None]:
+    """Make the database refuse audit rows for ``action`` while the block runs."""
+    drop = "ALTER TABLE audit_log DROP CONSTRAINT IF EXISTS test_reject_action"
+    await admin_conn.execute(drop)
+    await admin_conn.execute(
+        "ALTER TABLE audit_log ADD CONSTRAINT test_reject_action"
+        f" CHECK (action <> '{action}') NOT VALID"
+    )
+    try:
+        yield
+    finally:
+        await admin_conn.execute(drop)
 
 
 # ---------------------------------------------------------------------------
@@ -838,6 +912,177 @@ class TestWebEntriesDelete:
         second = await client_a.delete(f"{ENTRIES_ENDPOINT}/{entry_id}", headers=_HDR_A)
         assert second.status_code == 404
         assert second.json() == {"detail": "entry_not_found"}
+
+        async with admin_pool.acquire() as conn:
+            assert await _audit_log(conn) == [_entry_audit("entry.deleted", entry_id)]
+
+
+# ---------------------------------------------------------------------------
+# Audit rows (DB-backed)
+# ---------------------------------------------------------------------------
+
+
+class TestWebEntriesAudit:
+    """What PATCH and DELETE record, and that the record and the change are one unit."""
+
+    @pytest.mark.parametrize(
+        "edit",
+        [
+            pytest.param({"content": "rewritten"}, id="content"),
+            pytest.param({"reasoning": "new why"}, id="reasoning"),
+            pytest.param({"date": "2026-01-02"}, id="date"),
+            pytest.param({"tags": ["new"]}, id="tags"),
+            pytest.param({"tags": ["old"]}, id="tags equal to the stored ones"),
+            pytest.param(
+                {
+                    "content": "rewritten",
+                    "reasoning": "new why",
+                    "date": "2026-01-02",
+                    "tags": ["new"],
+                },
+                id="every field",
+            ),
+        ],
+    )
+    async def test_field_edit_writes_one_updated_row(
+        self,
+        client_a: AsyncClient,
+        app_pool: asyncpg.Pool,
+        admin_pool: asyncpg.Pool,
+        user_a: UUID,
+        edit: dict[str, Any],
+    ) -> None:
+        """One PATCH is one row however many fields it sets, and holds none of their values."""
+        async with admin_pool.acquire() as conn:
+            await _seed_topic(conn, _USER_A, "work/acme")
+        entry_id = await _seed_entry(
+            app_pool, _USER_A, "work/acme", "original", reasoning="why", tags=["old"]
+        )
+
+        resp = await client_a.patch(f"{ENTRIES_ENDPOINT}/{entry_id}", json=edit, headers=_HDR_A)
+
+        assert resp.status_code == 200, resp.text
+        async with admin_pool.acquire() as conn:
+            assert await _audit_log(conn) == [_entry_audit("entry.updated", entry_id)]
+
+    @pytest.mark.parametrize(
+        ("edit", "is_updated"),
+        [
+            pytest.param({}, False, id="move only"),
+            pytest.param({"content": "rewritten", "tags": ["new"]}, True, id="move and edit"),
+        ],
+    )
+    async def test_move_is_recorded_once_and_apart_from_an_edit(
+        self,
+        client_a: AsyncClient,
+        app_pool: asyncpg.Pool,
+        admin_pool: asyncpg.Pool,
+        user_a: UUID,
+        edit: dict[str, Any],
+        is_updated: bool,
+    ) -> None:
+        """A move writes one moved row, plus an updated row only when a field is set too."""
+        async with admin_pool.acquire() as conn:
+            await _seed_topic(conn, _USER_A, "work/acme")
+            dest_id = await _seed_topic(conn, _USER_A, "work/dest")
+        entry_id = await _seed_entry(app_pool, _USER_A, "work/acme", "original")
+
+        resp = await client_a.patch(
+            f"{ENTRIES_ENDPOINT}/{entry_id}",
+            json={**edit, "topic_path": "work/dest"},
+            headers=_HDR_A,
+        )
+
+        assert resp.status_code == 200, resp.text
+        updated = [_entry_audit("entry.updated", entry_id)] if is_updated else []
+        async with admin_pool.acquire() as conn:
+            assert await _audit_log(conn) == [*updated, _move_audit(dest_id, "work/dest")]
+
+    @pytest.mark.parametrize(
+        ("change", "status"),
+        [
+            pytest.param({"topic_path": "work/absent"}, 404, id="unknown destination"),
+            pytest.param({"date": "not-a-date"}, 422, id="invalid date"),
+        ],
+    )
+    async def test_patch_that_fails_midway_writes_no_row(
+        self,
+        client_a: AsyncClient,
+        app_pool: asyncpg.Pool,
+        admin_pool: asyncpg.Pool,
+        user_a: UUID,
+        change: dict[str, str],
+        status: int,
+    ) -> None:
+        """An edit undone by a later failure in the same request leaves no record of itself."""
+        async with admin_pool.acquire() as conn:
+            await _seed_topic(conn, _USER_A, "work/acme")
+        entry_id = await _seed_entry(app_pool, _USER_A, "work/acme", "original")
+        async with admin_pool.acquire() as conn:
+            before = await _stored_entry(conn, entry_id)
+
+        resp = await client_a.patch(
+            f"{ENTRIES_ENDPOINT}/{entry_id}",
+            json={"content": "rewritten", **change},
+            headers=_HDR_A,
+        )
+
+        assert resp.status_code == status
+        async with admin_pool.acquire() as conn:
+            assert await _stored_entry(conn, entry_id) == before
+            assert await _audit_log(conn) == []
+
+    @pytest.mark.parametrize(
+        ("method", "body", "action", "actions_on_success"),
+        [
+            pytest.param(
+                "PATCH",
+                {"content": "rewritten", "topic_path": "work/dest"},
+                "entry.updated",
+                ["entry.updated", "entry.moved"],
+                id="patch",
+            ),
+            pytest.param("DELETE", None, "entry.deleted", ["entry.deleted"], id="delete"),
+        ],
+    )
+    async def test_failed_audit_insert_leaves_entry_and_embedding_unchanged(
+        self,
+        client_a: AsyncClient,
+        app_pool: asyncpg.Pool,
+        admin_pool: asyncpg.Pool,
+        user_a: UUID,
+        method: str,
+        body: dict[str, str] | None,
+        action: str,
+        actions_on_success: list[str],
+    ) -> None:
+        """The change is undone and not re-embedded; the same request then succeeds."""
+        async with admin_pool.acquire() as conn:
+            await _seed_topic(conn, _USER_A, "work/acme")
+            await _seed_topic(conn, _USER_A, "work/dest")
+        entry_id = await _seed_entry(app_pool, _USER_A, "work/acme", "original")
+        # A vector the encoder never returns, so any re-embedding shows.
+        async with user_scoped_connection(app_pool, user_id=_USER_A) as conn:
+            await EmbeddingService().save_by_vector(conn, entry_id, [1.0] + [0.0] * 383)
+            await entries_repo.mark_indexed(conn, entry_id)
+        url = f"{ENTRIES_ENDPOINT}/{entry_id}"
+
+        async with admin_pool.acquire() as conn:
+            before_entry, before_embedding = await _stored_entry(conn, entry_id)
+            assert before_embedding is not None
+            async with _audit_insert_rejected(conn, action):
+                with pytest.raises(asyncpg.CheckViolationError, match="test_reject_action"):
+                    await client_a.request(method, url, json=body, headers=_HDR_A)
+
+            assert await _stored_entry(conn, entry_id) == (before_entry, before_embedding)
+            assert await _audit_log(conn) == []
+
+            resp = await client_a.request(method, url, json=body, headers=_HDR_A)
+            assert resp.is_success, resp.text
+            after_entry, after_embedding = await _stored_entry(conn, entry_id)
+            assert after_entry != before_entry
+            assert after_embedding != before_embedding
+            assert [row["action"] for row in await _audit_log(conn)] == actions_on_success
 
 
 # ---------------------------------------------------------------------------

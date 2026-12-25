@@ -15,6 +15,10 @@ tool uses -- always replace-mode (REST PATCH semantics), re-embedding when
 content or reasoning changes. A ``topic_path`` in the body moves the entry via
 ``move_entries_to_topic`` in the same transaction, which writes the ``entry.moved``
 audit row. PATCH returns the updated detail shape.
+
+Setting any other field writes one ``entry.updated`` row, even when the value
+equals the stored one, because ``entries.update`` writes the row either way.
+DELETE writes one ``entry.deleted`` row.
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from uuid import UUID  # noqa: TC003
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from gubbi_common.audit.targets import TargetKind
 from gubbi_common.telemetry import bound_logger
 from pydantic import BaseModel
 
@@ -36,6 +41,7 @@ from gubbi.api.v1.web.entries import EntryDetailResponse, row_to_detail
 from gubbi.api.v1.web.errors import entry_not_found
 from gubbi.api.v1.web.responses import private_no_store_response
 from gubbi.app_state import require_app_ctx
+from gubbi.audit import Action, record_audit
 from gubbi.constants import MAX_ENTRY_CONTENT_CHARS, MAX_ENTRY_REASONING_CHARS
 from gubbi.crypto.guard import require_cipher
 from gubbi.storage.connection import safe_user_scoped_connection
@@ -46,6 +52,8 @@ from gubbi.storage.repositories.entries import MAX_MOVE_IDS, EntriesMoveNotFound
 from gubbi.validation import clean_capped_text, clean_tags
 
 if TYPE_CHECKING:
+    import asyncpg
+
     from gubbi.crypto.cipher import ContentCipher
 
 __all__: list[str] = [
@@ -119,6 +127,21 @@ def _cleaned_update(body: EntryUpdateRequest) -> EntryUpdateRequest:
     if body.tags is not None:
         cleaned["tags"], _ = clean_tags(body.tags)
     return body.model_copy(update=cleaned)
+
+
+async def _record_entry_audit(
+    conn: asyncpg.Connection, action: Action, entry_id: int, user_id: UUID
+) -> None:
+    """Record ``action`` on the entry; call inside the mutation's transaction."""
+    await record_audit(
+        conn,
+        actor_type="user",
+        actor_id=str(user_id),
+        action=action,
+        target_type="entry",
+        target_kind=TargetKind.ENTRY,
+        target_id=str(entry_id),
+    )
 
 
 async def _reembed_if_changed(
@@ -220,6 +243,7 @@ async def update_entry(
                         date=body.date,
                         tags=body.tags,
                     )
+                    await _record_entry_audit(conn, Action.ENTRY_UPDATED, entry_id, user_id)
                 if body.topic_path is not None:
                     dest_id = await topics_repo.get_id(conn, body.topic_path)
                     await entries_repo.move_entries_to_topic(
@@ -272,6 +296,7 @@ async def delete_entry(
         try:
             async with conn.transaction():
                 await entries_repo.delete(conn, entry_id)
+                await _record_entry_audit(conn, Action.ENTRY_DELETED, entry_id, user_id)
         except EntryNotFoundError:
             raise entry_not_found() from None
 
