@@ -11,8 +11,9 @@ Covers:
 - List filters: topic, tags (AND), date range, source, sort; pagination caps
   (over-max / zero limit -> 422); list omits reasoning, detail includes it.
 - Decryption-failure path: a corrupted row yields the sentinel + flag, 200.
-- PATCH: replace content (re-embed path exercised), 422 on empty body, move via
-  topic_path, 404 on missing entry.
+- PATCH: replace content (re-embed path exercised), text limits and cleaning of
+  content, reasoning and tags, 422 on empty body, move via topic_path, 404 on
+  missing entry.
 - DELETE: soft-delete then idempotent 404.
 - Move: happy path + audit row asserted; >100 ids -> 422; missing id -> 404.
 - RLS isolation: user B cannot read or mutate user A's entries.
@@ -42,7 +43,7 @@ from gubbi.api.v1.web.entries_admin import router as entries_admin_router
 from gubbi.app_context import AppContext
 from gubbi.auth.strategies import TrustGatewayStrategy
 from gubbi.config import Settings
-from gubbi.constants import MAX_ENTRY_CONTENT_CHARS
+from gubbi.constants import MAX_ENTRY_CONTENT_CHARS, MAX_ENTRY_REASONING_CHARS
 from gubbi.crypto.cipher import ContentCipher
 from gubbi.storage.embedding_service import EmbeddingService
 from gubbi.storage.repositories import entries as entries_repo
@@ -61,6 +62,10 @@ _CIPHER = ContentCipher({1: bytes([1]) * 32})
 
 _HDR_A = {"X-Auth-User-Id": str(_USER_A)}
 _HDR_B = {"X-Auth-User-Id": str(_USER_B)}
+
+_TOOL_CALL_DETAIL = (
+    "Input contains unparsed tool-call syntax; client likely failed to emit a valid tool call."
+)
 
 
 # ---------------------------------------------------------------------------
@@ -613,38 +618,164 @@ class TestWebEntriesUpdate:
         assert data["content"] == "rewritten"
         assert "reasoning" in data
 
-    async def test_patch_content_over_the_cap_returns_422(
-        self, client_a: AsyncClient, app_pool: asyncpg.Pool, admin_pool: asyncpg.Pool, user_a: UUID
+    @pytest.mark.parametrize(
+        ("change", "expected_detail"),
+        [
+            pytest.param(
+                {"content": "x" * (MAX_ENTRY_CONTENT_CHARS + 1)},
+                f"content exceeds {MAX_ENTRY_CONTENT_CHARS} characters",
+                id="content over the cap",
+            ),
+            pytest.param(
+                {"reasoning": "x" * (MAX_ENTRY_REASONING_CHARS + 1)},
+                f"reasoning exceeds {MAX_ENTRY_REASONING_CHARS} characters",
+                id="reasoning over the cap",
+            ),
+            pytest.param(
+                {"content": 'done <parameter name="tags">'},
+                _TOOL_CALL_DETAIL,
+                id="tool-call syntax in content",
+            ),
+            pytest.param(
+                {"reasoning": "because</parameter>"},
+                _TOOL_CALL_DETAIL,
+                id="tool-call syntax in reasoning",
+            ),
+            pytest.param({"content": ""}, "content cannot be empty", id="empty content"),
+            pytest.param({"content": " \n\t"}, "content cannot be empty", id="whitespace content"),
+            pytest.param(
+                {"content": "\x00\x1b"}, "content cannot be empty", id="control-character content"
+            ),
+        ],
+    )
+    async def test_patch_rejected_text_returns_422_and_changes_nothing(
+        self,
+        client_a: AsyncClient,
+        app_pool: asyncpg.Pool,
+        admin_pool: asyncpg.Pool,
+        user_a: UUID,
+        change: dict[str, str],
+        expected_detail: str,
     ) -> None:
-        """Content over the cap -> 422 naming the field and the limit; nothing is stored."""
+        """One bad field rejects the whole edit, including its valid fields and the move."""
         async with admin_pool.acquire() as conn:
             await _seed_topic(conn, _USER_A, "work/acme")
-        entry_id = await _seed_entry(app_pool, _USER_A, "work/acme", "original")
+            await _seed_topic(conn, _USER_A, "work/dest")
+        entry_id = await _seed_entry(
+            app_pool, _USER_A, "work/acme", "original", reasoning="why", tags=["old"]
+        )
+        before = await client_a.get(f"{ENTRIES_ENDPOINT}/{entry_id}", headers=_HDR_A)
+        edit = {
+            "content": "rewritten",
+            "reasoning": "new why",
+            "tags": ["new"],
+            "topic_path": "work/dest",
+        }
 
         resp = await client_a.patch(
-            f"{ENTRIES_ENDPOINT}/{entry_id}",
-            json={"content": "x" * (MAX_ENTRY_CONTENT_CHARS + 1)},
-            headers=_HDR_A,
+            f"{ENTRIES_ENDPOINT}/{entry_id}", json={**edit, **change}, headers=_HDR_A
         )
 
         assert resp.status_code == 422
-        assert resp.json() == {"detail": f"content exceeds {MAX_ENTRY_CONTENT_CHARS} characters"}
-        detail = await client_a.get(f"{ENTRIES_ENDPOINT}/{entry_id}", headers=_HDR_A)
-        assert detail.json()["content"] == "original"
+        assert resp.json() == {"detail": expected_detail}
+        after = await client_a.get(f"{ENTRIES_ENDPOINT}/{entry_id}", headers=_HDR_A)
+        assert after.json() == before.json()
+        assert after.json()["content"] == "original"
 
-    async def test_patch_replaces_tags(
+    async def test_patch_accepts_text_exactly_at_the_caps(
         self, client_a: AsyncClient, app_pool: asyncpg.Pool, admin_pool: asyncpg.Pool, user_a: UUID
     ) -> None:
-        """PATCH tags replaces the full tag set (date/tags-only path)."""
+        """The caps are inclusive and count characters, not encoded bytes."""
+        async with admin_pool.acquire() as conn:
+            await _seed_topic(conn, _USER_A, "work/acme")
+        entry_id = await _seed_entry(app_pool, _USER_A, "work/acme", "original")
+        content = "\u00e9" * MAX_ENTRY_CONTENT_CHARS
+        reasoning = "\u00e9" * MAX_ENTRY_REASONING_CHARS
+
+        resp = await client_a.patch(
+            f"{ENTRIES_ENDPOINT}/{entry_id}",
+            json={"content": content, "reasoning": reasoning},
+            headers=_HDR_A,
+        )
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["content"] == content
+        assert resp.json()["reasoning"] == reasoning
+
+    async def test_patch_cleans_text_before_storage(
+        self, client_a: AsyncClient, app_pool: asyncpg.Pool, admin_pool: asyncpg.Pool, user_a: UUID
+    ) -> None:
+        """Control characters go, line breaks and tabs stay, a lone surrogate is replaced."""
+        async with admin_pool.acquire() as conn:
+            await _seed_topic(conn, _USER_A, "work/acme")
+        entry_id = await _seed_entry(app_pool, _USER_A, "work/acme", "original")
+        # Escaped by json.dumps: httpx's own encoder cannot send a lone surrogate.
+        payload = json.dumps(
+            {"content": "a\x00b\x1b\r\n\tc\ud800", "reasoning": "d\x07e\x7f\n\tf\udfff"}
+        )
+
+        resp = await client_a.patch(
+            f"{ENTRIES_ENDPOINT}/{entry_id}",
+            content=payload,
+            headers={**_HDR_A, "Content-Type": "application/json"},
+        )
+
+        assert resp.status_code == 200, resp.text
+        async with user_scoped_connection(app_pool, user_id=_USER_A) as conn:
+            stored = await entries_repo.get_text(conn, _CIPHER, entry_id)
+        assert stored == ("ab\r\n\tc\ufffd", "de\n\tf\ufffd")
+
+    async def test_patch_null_reasoning_leaves_it_unchanged(
+        self, client_a: AsyncClient, app_pool: asyncpg.Pool, admin_pool: asyncpg.Pool, user_a: UUID
+    ) -> None:
+        """``reasoning: null`` beside other fields keeps the stored reasoning."""
+        async with admin_pool.acquire() as conn:
+            await _seed_topic(conn, _USER_A, "work/acme")
+        entry_id = await _seed_entry(app_pool, _USER_A, "work/acme", "original", reasoning="why")
+
+        resp = await client_a.patch(
+            f"{ENTRIES_ENDPOINT}/{entry_id}",
+            json={"content": "rewritten", "reasoning": None, "tags": []},
+            headers=_HDR_A,
+        )
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["content"] == "rewritten"
+        assert resp.json()["reasoning"] == "why"
+
+    @pytest.mark.parametrize(
+        ("sent", "stored"),
+        [
+            pytest.param(["new"], ["new"], id="plain"),
+            pytest.param(
+                ["\u65e5\u672c\u8a9e", "\u0440\u0430\u0431\u043e\u0442\u0430", "cafe\u0301"],
+                ["\u65e5\u672c\u8a9e", "\u0440\u0430\u0431\u043e\u0442\u0430", "caf\u00e9"],
+                id="any language, stored as NFC",
+            ),
+            pytest.param([" ship\x00it! ", "\U0001f600"], ["shipit"], id="unsupported characters"),
+            pytest.param([], [], id="empty list clears"),
+            pytest.param(["!!!", "\U0001f600"], [], id="nothing left after cleaning clears"),
+        ],
+    )
+    async def test_patch_replaces_tags(
+        self,
+        client_a: AsyncClient,
+        app_pool: asyncpg.Pool,
+        admin_pool: asyncpg.Pool,
+        user_a: UUID,
+        sent: list[str],
+        stored: list[str],
+    ) -> None:
+        """PATCH tags replaces the full tag set with the cleaned tags."""
         async with admin_pool.acquire() as conn:
             await _seed_topic(conn, _USER_A, "work/acme")
         entry_id = await _seed_entry(app_pool, _USER_A, "work/acme", "x", tags=["old"])
 
         resp = await client_a.patch(
-            f"{ENTRIES_ENDPOINT}/{entry_id}", json={"tags": ["new"]}, headers=_HDR_A
+            f"{ENTRIES_ENDPOINT}/{entry_id}", json={"tags": sent}, headers=_HDR_A
         )
         assert resp.status_code == 200, resp.text
-        assert resp.json()["tags"] == ["new"]
+        assert resp.json()["tags"] == stored
 
     async def test_patch_empty_body_returns_422(
         self, client_a: AsyncClient, app_pool: asyncpg.Pool, admin_pool: asyncpg.Pool, user_a: UUID

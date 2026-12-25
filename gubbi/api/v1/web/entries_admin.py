@@ -36,12 +36,14 @@ from gubbi.api.v1.web.entries import EntryDetailResponse, row_to_detail
 from gubbi.api.v1.web.errors import entry_not_found
 from gubbi.api.v1.web.responses import private_no_store_response
 from gubbi.app_state import require_app_ctx
+from gubbi.constants import MAX_ENTRY_CONTENT_CHARS, MAX_ENTRY_REASONING_CHARS
 from gubbi.crypto.guard import require_cipher
 from gubbi.storage.connection import safe_user_scoped_connection
 from gubbi.storage.exceptions import EntryNotFoundError, TopicNotFoundError
 from gubbi.storage.repositories import entries as entries_repo
 from gubbi.storage.repositories import topics as topics_repo
 from gubbi.storage.repositories.entries import MAX_MOVE_IDS, EntriesMoveNotFound
+from gubbi.validation import clean_capped_text, clean_tags
 
 if TYPE_CHECKING:
     from gubbi.crypto.cipher import ContentCipher
@@ -96,6 +98,27 @@ def _has_update_field(body: EntryUpdateRequest) -> bool:
     return any(
         v is not None for v in (body.content, body.reasoning, body.date, body.tags, body.topic_path)
     )
+
+
+def _cleaned_update(body: EntryUpdateRequest) -> EntryUpdateRequest:
+    """Return ``body`` with content, reasoning and tags as they are to be stored.
+
+    Raises ValueError, with a message fit for the user, when content or
+    reasoning is over its cap or holds tool-call syntax, or content is blank.
+    """
+    cleaned: dict[str, str | list[str]] = {}
+    if body.content is not None:
+        content = clean_capped_text("content", body.content, MAX_ENTRY_CONTENT_CHARS)
+        if not content.strip():
+            raise ValueError("content cannot be empty")
+        cleaned["content"] = content
+    if body.reasoning is not None:
+        cleaned["reasoning"] = clean_capped_text(
+            "reasoning", body.reasoning, MAX_ENTRY_REASONING_CHARS
+        )
+    if body.tags is not None:
+        cleaned["tags"], _ = clean_tags(body.tags)
+    return body.model_copy(update=cleaned)
 
 
 async def _reembed_if_changed(
@@ -154,6 +177,15 @@ async def update_entry(
     resolve; 404 ``topic_not_found`` when ``topic_path`` does not resolve.
     Returns the updated detail shape.
 
+    Text limits: ``content`` is at most 1,000 characters and not blank;
+    ``reasoning`` is at most 5,000 characters, and null leaves it unchanged.
+    Text over a limit, or holding tool-call syntax, is a 422 that changes
+    nothing. Control characters are removed before storage.
+
+    Tags may be in any language. Each is cleaned to a plain label of at most 50
+    characters, and one with nothing left is dropped, so a list of only such
+    tags clears all tags, as ``[]`` does.
+
     Cache-Control is ``private, no-store``: entry content is per-user.
     """
     user_id, _scopes = auth
@@ -163,6 +195,10 @@ async def update_entry(
 
     if not _has_update_field(body):
         raise HTTPException(status_code=422, detail="no_fields_to_update")
+    try:
+        body = _cleaned_update(body)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
 
     content_changed = body.content is not None
     reasoning_changed = body.reasoning is not None

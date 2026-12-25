@@ -1608,7 +1608,7 @@
         ]
       },
       "patch": {
-        "description": "PATCH /api/v1/entries/{id}.\n\nApplies a replace-mode partial update; ``topic_path`` moves the entry. 422\nwhen no field is supplied; 404 ``entry_not_found`` when the id does not\nresolve; 404 ``topic_not_found`` when ``topic_path`` does not resolve.\nReturns the updated detail shape.\n\nCache-Control is ``private, no-store``: entry content is per-user.",
+        "description": "PATCH /api/v1/entries/{id}.\n\nApplies a replace-mode partial update; ``topic_path`` moves the entry. 422\nwhen no field is supplied; 404 ``entry_not_found`` when the id does not\nresolve; 404 ``topic_not_found`` when ``topic_path`` does not resolve.\nReturns the updated detail shape.\n\nText limits: ``content`` is at most 1,000 characters and not blank;\n``reasoning`` is at most 5,000 characters, and null leaves it unchanged.\nText over a limit, or holding tool-call syntax, is a 422 that changes\nnothing. Control characters are removed before storage.\n\nTags may be in any language. Each is cleaned to a plain label of at most 50\ncharacters, and one with nothing left is dropped, so a list of only such\ntags clears all tags, as ``[]`` does.\n\nCache-Control is ``private, no-store``: entry content is per-user.",
         "operationId": "update_entry_api_v1_entries__entry_id__patch",
         "parameters": [
           {
