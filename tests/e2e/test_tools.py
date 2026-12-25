@@ -10,12 +10,15 @@ import asyncpg
 import pytest
 import pytest_asyncio
 import structlog
+from gubbi_common.db.user_scoped import user_scoped_connection
 from mcp.server.fastmcp import FastMCP
 
 from gubbi.app_context import AppContext
 from gubbi.auth_context import current_token_scopes, current_user_id
 from gubbi.config import get_settings
+from gubbi.constants import MAX_ENTRY_CONTENT_CHARS, MAX_ENTRY_REASONING_CHARS
 from gubbi.crypto.cipher import ContentCipher
+from gubbi.storage.repositories import entries as entry_repo
 from gubbi.tools.constants import LIST_SUMMARY_PREVIEW_CHARS
 from gubbi.tools.registry import register_tools
 
@@ -185,6 +188,88 @@ class TestAppendAndRead:
         result = await tools["journal_read_topic"](topic="test/recent", limit=2)
         assert len(result["entries"]) == 2
         assert result["total"] == 3
+
+
+async def _entry_row(pool: asyncpg.Pool, entry_id: int) -> dict[str, Any]:
+    async with user_scoped_connection(pool, user_id=_TOOLS_USER_ID) as conn:
+        row = await conn.fetchrow("SELECT * FROM entries WHERE id = $1", entry_id)
+    assert row is not None
+    return dict(row)
+
+
+class TestEntryTextLimits:
+    """Entry text caps and cleaning on the stored result."""
+
+    @pytest.mark.parametrize(
+        ("field", "cap"),
+        [("content", MAX_ENTRY_CONTENT_CHARS), ("reasoning", MAX_ENTRY_REASONING_CHARS)],
+    )
+    async def test_append_mode_caps_the_joined_text(
+        self, tools: dict, clean_pool: asyncpg.Pool, field: str, cap: int
+    ) -> None:
+        await tools["journal_create_topic"](topic="work/limits", title="Limits")
+        old = {"content": "headline", "reasoning": "because"}
+        entry_id = (await tools["journal_append_entry"](topic="work/limits", **old))["entry_id"]
+        before = await _entry_row(clean_pool, entry_id)
+        fits = "x" * (cap - len(f"{old[field]}\n\n"))
+
+        rejected = await tools["journal_update_entry"](
+            entry_id=entry_id, mode="append", **{field: fits + "x"}
+        )
+        after_rejection = await _entry_row(clean_pool, entry_id)
+        accepted = await tools["journal_update_entry"](
+            entry_id=entry_id, mode="append", **{field: fits}
+        )
+
+        assert rejected["error_code"] == "VALIDATION_ERROR"
+        assert rejected["success"] is False
+        assert f"{field} exceeds {cap} characters" in rejected["error"]
+        assert "combined" in rejected["error"]
+        assert after_rejection == before
+        assert accepted["status"] == "updated"
+        read = await tools["journal_read_topic"](topic="work/limits")
+        assert read["entries"][0][field] == f"{old[field]}\n\n{fits}"
+
+    @pytest.mark.parametrize(
+        ("field", "value"), [("date", "2025-06-01"), ("tags", ["later"])], ids=["date", "tags"]
+    )
+    async def test_entry_already_over_the_caps_accepts_an_update_without_text(
+        self, tools: dict, clean_pool: asyncpg.Pool, cipher: ContentCipher, field: str, value: Any
+    ) -> None:
+        await tools["journal_create_topic"](topic="work/long", title="Long")
+        long_content = "c" * (MAX_ENTRY_CONTENT_CHARS + 1)
+        long_reasoning = "r" * (MAX_ENTRY_REASONING_CHARS + 1)
+        async with user_scoped_connection(clean_pool, user_id=_TOOLS_USER_ID) as conn:
+            entry_id = await entry_repo.append(
+                conn, cipher, topic="work/long", content=long_content, reasoning=long_reasoning
+            )
+
+        result = await tools["journal_update_entry"](entry_id=entry_id, **{field: value})
+
+        assert result["status"] == "updated"
+        entry = (await tools["journal_read_topic"](topic="work/long"))["entries"][0]
+        assert entry[field] == value
+        assert (entry["content"], entry["reasoning"]) == (long_content, long_reasoning)
+
+    async def test_lone_surrogates_are_stored_as_the_replacement_character(
+        self, tools: dict
+    ) -> None:
+        await tools["journal_create_topic"](topic="work/text", title="Text")
+
+        appended = await tools["journal_append_entry"](
+            topic="work/text", content="a\ud83d", reasoning="b\udc00"
+        )
+        after_append = await tools["journal_read_topic"](topic="work/text")
+        await tools["journal_update_entry"](
+            entry_id=appended["entry_id"], content="c\ud83d", reasoning="d\udc00"
+        )
+        after_update = await tools["journal_read_topic"](topic="work/text")
+
+        stored = [
+            (read["entries"][0]["content"], read["entries"][0]["reasoning"])
+            for read in (after_append, after_update)
+        ]
+        assert stored == [("a\ufffd", "b\ufffd"), ("c\ufffd", "d\ufffd")]
 
 
 class TestSearch:

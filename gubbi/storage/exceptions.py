@@ -11,6 +11,7 @@ __all__: list[str] = [
     "ConversationNotFoundError",
     "DatabaseUnavailable",
     "EntryNotFoundError",
+    "EntryTextTooLongError",
     "TopicNotFoundError",
 ]
 
@@ -25,6 +26,25 @@ class ConversationNotFoundError(LookupError):
 
 class EntryNotFoundError(LookupError):
     """Raised when an entry ID does not exist or has been deleted."""
+
+
+class EntryTextTooLongError(ValueError):
+    """Raised when an update would leave an entry's text over its character cap.
+
+    ``combined`` is True when the text joins what was stored with an addition.
+    """
+
+    def __init__(self, field: str, limit: int, *, combined: bool) -> None:
+        self.field = field
+        self.limit = limit
+        self.combined = combined
+        message = f"{field} exceeds {limit} characters"
+        if combined:
+            message += (
+                " when combined with the existing text; "
+                "shorten the addition or rewrite the field with mode='replace'"
+            )
+        super().__init__(message)
 
 
 class DatabaseUnavailable(Exception):

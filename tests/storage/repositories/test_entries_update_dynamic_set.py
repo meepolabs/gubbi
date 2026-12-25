@@ -28,6 +28,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from gubbi.constants import MAX_ENTRY_CONTENT_CHARS, MAX_ENTRY_REASONING_CHARS
+from gubbi.storage.exceptions import EntryTextTooLongError
 from gubbi.storage.repositories import entries as entry_repo
 
 pytestmark = pytest.mark.unit
@@ -263,6 +265,42 @@ async def test_update_content_append_mode_concats_old_and_new() -> None:
     assert any(isinstance(a, str) and "old content" in a and "addendum" in a for a in bound_args), (
         f"expected concatenated plaintext bound to to_tsvector; got args: {bound_args!r}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Caps apply to the final text of each changed field
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("field", "cap"),
+    [("content", MAX_ENTRY_CONTENT_CHARS), ("reasoning", MAX_ENTRY_REASONING_CHARS)],
+)
+@pytest.mark.parametrize("mode", ["replace", "append"])
+async def test_update_caps_the_final_text(field: str, cap: int, mode: str) -> None:
+    """Final text at the cap is written; one character more raises and writes nothing."""
+    old = "old text"
+    at_cap = "x" * (cap - len(f"{old}\n\n") if mode == "append" else cap)
+
+    with patch(
+        "gubbi.storage.repositories.entries._decrypt_content_field",
+        return_value=old,
+    ):
+        accepted_conn, _row = _make_conn_and_row()
+        await entry_repo.update(
+            accepted_conn, _make_cipher(), entry_id=1, mode=mode, **{field: at_cap}
+        )
+        rejected_conn, _row = _make_conn_and_row()
+        with pytest.raises(EntryTextTooLongError) as exc_info:
+            await entry_repo.update(
+                rejected_conn, _make_cipher(), entry_id=1, mode=mode, **{field: at_cap + "x"}
+            )
+
+    accepted_conn.execute.assert_awaited()
+    rejected_conn.execute.assert_not_awaited()
+    message = str(exc_info.value)
+    assert message.startswith(f"{field} exceeds {cap} characters")
+    assert ("combined" in message) is (mode == "append")
 
 
 # ---------------------------------------------------------------------------

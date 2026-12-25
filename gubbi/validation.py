@@ -2,12 +2,15 @@
 
 import re
 import unicodedata
+from collections.abc import Sequence
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from gubbi.constants import MAX_MSG_CHARS, MSG_TRUNCATION_MARKER
 
 __all__: list[str] = [
+    "clean_capped_text",
+    "clean_tags",
     "harden_llm_topic_path",
     "is_future_date",
     "local_today",
@@ -39,13 +42,18 @@ def sanitize_freetext(value: str, max_len: int = 1_000_000) -> str:
 _LONE_SURROGATES = re.compile(r"[\ud800-\udfff]")
 
 
+def _clean_text(value: str) -> str:
+    """Return ``value`` without control characters and safe to encode as UTF-8."""
+    return _LONE_SURROGATES.sub("\ufffd", sanitize_freetext(value))
+
+
 def truncate_synced_message(text: str) -> tuple[str, bool]:
     """Sanitize a synced message and cut it to MAX_MSG_CHARS with a visible marker.
 
     Returns the cleaned text and whether it was cut. Idempotent: a cut result is
     exactly MAX_MSG_CHARS long, so a second pass returns it unchanged.
     """
-    cleaned = _LONE_SURROGATES.sub("\ufffd", sanitize_freetext(text))
+    cleaned = _clean_text(text)
     if len(cleaned) <= MAX_MSG_CHARS:
         return cleaned, False
     keep = MAX_MSG_CHARS - len(MSG_TRUNCATION_MARKER)
@@ -67,6 +75,22 @@ def reject_tool_call_syntax(text: str) -> None:
                 "Input contains unparsed tool-call syntax; "
                 "client likely failed to emit a valid tool call."
             )
+
+
+def clean_capped_text(field: str, value: str, cap: int) -> str:
+    """Return ``value`` cleaned for storage; text over ``cap`` is rejected, never cut.
+
+    The cap applies to the raw value, so the error matches the size the caller
+    sent. A blank result is returned as is: what blank means is the caller's rule.
+
+    Raises ValueError, with a message fit for the user, when ``value`` is over
+    the cap or holds tool-call syntax.
+    """
+    if len(value) > cap:
+        raise ValueError(f"{field} exceeds {cap} characters")
+    cleaned = _clean_text(value)
+    reject_tool_call_syntax(cleaned)
+    return cleaned
 
 
 _MAX_TITLE_CHARS = 100
@@ -128,6 +152,12 @@ def sanitize_label(value: str, max_len: int = 50) -> str:
     second pass. Returns an empty string if nothing remains.
     """
     return _clean_short_text(value, punctuation="._-")[:max_len].rstrip(" ")
+
+
+def clean_tags(tags: Sequence[str]) -> tuple[list[str], int]:
+    """Return the tags as they are stored, and how many were dropped as empty."""
+    cleaned = [label for tag in tags if (label := sanitize_label(tag))]
+    return cleaned, len(tags) - len(cleaned)
 
 
 # Validation patterns

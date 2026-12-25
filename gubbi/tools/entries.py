@@ -20,7 +20,7 @@ from gubbi.audit import (
 from gubbi.auth.scope import require_scope
 from gubbi.auth_context import current_user_id
 from gubbi.crypto.guard import require_cipher
-from gubbi.storage.exceptions import EntryNotFoundError, TopicNotFoundError
+from gubbi.storage.exceptions import EntryNotFoundError, EntryTextTooLongError, TopicNotFoundError
 from gubbi.storage.repositories import entries as entry_repo
 from gubbi.tools.constants import (
     DEFAULT_ENTRIES_LIMIT,
@@ -31,11 +31,10 @@ from gubbi.tools.constants import (
 from gubbi.tools.errors import invalid_date, invalid_topic, not_found, validation_error
 from gubbi.tools.response_size import _report_oversized, check_response_size
 from gubbi.validation import (
+    clean_capped_text,
+    clean_tags,
     is_future_date,
     local_today,
-    reject_tool_call_syntax,
-    sanitize_freetext,
-    sanitize_label,
     validate_date,
     validate_topic,
 )
@@ -82,32 +81,17 @@ async def _journal_append_entry(
         topic = validate_topic(topic)
     except ValueError as e:
         return invalid_topic(topic, str(e))
-    # Caps applied pre-sanitization so the error reports the real input size,
-    # not the post-strip size.  An oversized blob must be rejected at the tool
-    # boundary before encryption + insert -- check_response_size only fires on
-    # output, by which point the data is already encrypted and stored.
-    if len(content) > MAX_ENTRY_CONTENT_CHARS:
-        return validation_error(f"content exceeds {MAX_ENTRY_CONTENT_CHARS} characters")
-    if reasoning is not None and len(reasoning) > MAX_ENTRY_REASONING_CHARS:
-        return validation_error(f"reasoning exceeds {MAX_ENTRY_REASONING_CHARS} characters")
-    content = sanitize_freetext(content)
-    if not content.strip():
-        return validation_error("content cannot be empty")
     try:
-        reject_tool_call_syntax(content)
+        content = clean_capped_text("content", content, MAX_ENTRY_CONTENT_CHARS)
+        if reasoning:
+            reasoning = clean_capped_text("reasoning", reasoning, MAX_ENTRY_REASONING_CHARS)
     except ValueError as e:
         return validation_error(str(e))
-    if reasoning:
-        reasoning = sanitize_freetext(reasoning)
-        try:
-            reject_tool_call_syntax(reasoning)
-        except ValueError as e:
-            return validation_error(str(e))
+    if not content.strip():
+        return validation_error("content cannot be empty")
     tags_dropped = 0
     if tags:
-        original_tag_count = len(tags)
-        tags = [s for t in tags if (s := sanitize_label(t))]
-        tags_dropped = original_tag_count - len(tags)
+        tags, tags_dropped = clean_tags(tags)
     if date:
         try:
             validate_date(date)
@@ -232,39 +216,22 @@ async def _journal_update_entry(
     # the empty value, nulling ``indexed_at`` (triggering reindex), and
     # writing an audit row.  Normalize empty-after-sanitize back to None so
     # stage (2) can short-circuit.
-    if content is not None:
-        # Cap pre-sanitization so the error reports real input size.
-        if len(content) > MAX_ENTRY_CONTENT_CHARS:
-            return validation_error(f"content exceeds {MAX_ENTRY_CONTENT_CHARS} characters")
-        content = sanitize_freetext(content)
-        if not content.strip():
-            # NOTE: append-mode empty-content is locked as a distinct
-            # user-facing error -- "content cannot be empty" rather
-            # than the no-op message -- so we MUST keep the explicit
-            # validation_error here for content, even though reasoning takes
-            # the silent normalize path.  The asymmetry is deliberate:
-            # content is required, reasoning is optional.
-            return validation_error("content cannot be empty")
-        try:
-            reject_tool_call_syntax(content)
-        except ValueError as e:
-            return validation_error(str(e))
-    if reasoning is not None:
-        if len(reasoning) > MAX_ENTRY_REASONING_CHARS:
-            return validation_error(f"reasoning exceeds {MAX_ENTRY_REASONING_CHARS} characters")
-        reasoning = sanitize_freetext(reasoning)
-        try:
-            reject_tool_call_syntax(reasoning)
-        except ValueError as e:
-            return validation_error(str(e))
-        # Stage (1) normalization: empty/whitespace-only reasoning is not a
-        # "clear reasoning" intent -- treat it as "didn't really want to
-        # update reasoning" and drop it so the no-op guard below can fire.
-        # ``\x00``-only inputs sanitize to "" here; whitespace-only stays
-        # whitespace (sanitize_freetext preserves whitespace) so we use
-        # .strip() for the check.
-        if not reasoning.strip():
-            reasoning = None
+    try:
+        if content is not None:
+            content = clean_capped_text("content", content, MAX_ENTRY_CONTENT_CHARS)
+        if reasoning is not None:
+            reasoning = clean_capped_text("reasoning", reasoning, MAX_ENTRY_REASONING_CHARS)
+    except ValueError as e:
+        return validation_error(str(e))
+    # Blank content is an error of its own, not the no-op message, while blank
+    # reasoning is silently dropped below: content is required, reasoning is optional.
+    if content is not None and not content.strip():
+        return validation_error("content cannot be empty")
+    # Stage (1) normalization: empty/whitespace-only reasoning is not a
+    # "clear reasoning" intent -- treat it as "didn't really want to
+    # update reasoning" and drop it so the no-op guard below can fire.
+    if reasoning is not None and not reasoning.strip():
+        reasoning = None
     if date:
         try:
             validate_date(date)
@@ -272,9 +239,7 @@ async def _journal_update_entry(
             return invalid_date(date)
     tags_dropped = 0
     if tags:
-        original_tag_count = len(tags)
-        tags = [s for t in tags if (s := sanitize_label(t))]
-        tags_dropped = original_tag_count - len(tags)
+        tags, tags_dropped = clean_tags(tags)
     # tags=[] as an input remains intentional ("clear all tags") and is NOT
     # normalized to None.  The all-dropped case (every sanitize_label
     # returned empty) collapses to tags=[] here too; that ambiguity is
@@ -313,6 +278,8 @@ async def _journal_update_entry(
                 row_data = await entry_repo.get_text(conn, cipher, entry_id)
     except EntryNotFoundError:
         return not_found("Entry", entry_id)
+    except EntryTextTooLongError as e:
+        return validation_error(str(e))
 
     # Re-embed if text changed: encode outside any connection, then store+mark in one.
     if row_data:

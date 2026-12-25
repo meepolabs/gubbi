@@ -42,6 +42,7 @@ from gubbi.api.v1.web.entries_admin import router as entries_admin_router
 from gubbi.app_context import AppContext
 from gubbi.auth.strategies import TrustGatewayStrategy
 from gubbi.config import Settings
+from gubbi.constants import MAX_ENTRY_CONTENT_CHARS
 from gubbi.crypto.cipher import ContentCipher
 from gubbi.storage.embedding_service import EmbeddingService
 from gubbi.storage.repositories import entries as entries_repo
@@ -611,6 +612,25 @@ class TestWebEntriesUpdate:
         data = resp.json()
         assert data["content"] == "rewritten"
         assert "reasoning" in data
+
+    async def test_patch_content_over_the_cap_returns_422(
+        self, client_a: AsyncClient, app_pool: asyncpg.Pool, admin_pool: asyncpg.Pool, user_a: UUID
+    ) -> None:
+        """Content over the cap -> 422 naming the field and the limit; nothing is stored."""
+        async with admin_pool.acquire() as conn:
+            await _seed_topic(conn, _USER_A, "work/acme")
+        entry_id = await _seed_entry(app_pool, _USER_A, "work/acme", "original")
+
+        resp = await client_a.patch(
+            f"{ENTRIES_ENDPOINT}/{entry_id}",
+            json={"content": "x" * (MAX_ENTRY_CONTENT_CHARS + 1)},
+            headers=_HDR_A,
+        )
+
+        assert resp.status_code == 422
+        assert resp.json() == {"detail": f"content exceeds {MAX_ENTRY_CONTENT_CHARS} characters"}
+        detail = await client_a.get(f"{ENTRIES_ENDPOINT}/{entry_id}", headers=_HDR_A)
+        assert detail.json()["content"] == "original"
 
     async def test_patch_replaces_tags(
         self, client_a: AsyncClient, app_pool: asyncpg.Pool, admin_pool: asyncpg.Pool, user_a: UUID

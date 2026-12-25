@@ -80,8 +80,8 @@ Add a dated entry to a topic. This is the primary write operation -- most journa
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `topic` | string | yes | Topic path (e.g. `projects/homelab`) |
-| `content` | string | yes | Entry content in markdown |
-| `reasoning` | string | no | Optional reasoning/background context (stored separately from content) |
+| `content` | string | yes | Entry content in markdown, at most 1,000 characters |
+| `reasoning` | string | no | Optional reasoning/background context (stored separately from content), at most 5,000 characters |
 | `tags` | string[] | no | Inline tags (e.g. `["decision", "milestone"]`) |
 | `date` | string | no | Date override as `YYYY-MM-DD`. Defaults to today in the configured timezone. |
 
@@ -122,7 +122,7 @@ Edit an existing entry by its database ID.
 
 **Returns:** Confirmation with updated entry ID and mode.
 
-**Behavior:** The repo decrypts the existing row inside the transaction (needed for `mode='append'` and to recompute `search_vector`), re-encrypts the new value, clears `indexed_at`, and re-embeds outside the transaction.
+**Behavior:** The repo decrypts the existing row inside the transaction (needed for `mode='append'` and to recompute `search_vector`), re-encrypts the new value, clears `indexed_at`, and re-embeds outside the transaction. The 1,000-character content and 5,000-character reasoning limits apply to the final text, so an `append` whose combined text is over the limit returns a validation error and changes nothing. Fields the call leaves out are not checked.
 
 ---
 

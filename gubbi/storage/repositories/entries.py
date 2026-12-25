@@ -15,7 +15,11 @@ from gubbi_common.audit.actions import Action
 from gubbi_common.audit.sql import record_audit_async as record_audit
 from gubbi_common.audit.targets import TargetKind
 
-from gubbi.constants import DEDUPE_PER_DAY_LOCK_MAX_DAYS
+from gubbi.constants import (
+    DEDUPE_PER_DAY_LOCK_MAX_DAYS,
+    MAX_ENTRY_CONTENT_CHARS,
+    MAX_ENTRY_REASONING_CHARS,
+)
 from gubbi.crypto.cipher import (
     ContentCipher,
     DecryptionError,
@@ -28,6 +32,7 @@ from gubbi.storage.constants import SNIPPET_PREVIEW_LEN
 from gubbi.storage.exceptions import (
     ConversationNotFoundError,
     EntryNotFoundError,
+    EntryTextTooLongError,
     TopicNotFoundError,
 )
 from gubbi.storage.repositories.base import _add_param, _escape_like
@@ -454,6 +459,14 @@ async def get_entry_by_id(
     )
 
 
+def _joined_within_cap(field: str, old: str | None, new: str, cap: int) -> str:
+    """Return ``new`` appended to ``old`` (if any); raise EntryTextTooLongError over ``cap``."""
+    text = f"{old}\n\n{new}".strip() if old else new
+    if len(text) > cap:
+        raise EntryTextTooLongError(field, cap, combined=bool(old))
+    return text
+
+
 async def update(
     conn: asyncpg.Connection,
     cipher: ContentCipher,
@@ -486,6 +499,10 @@ async def update(
                                  semantic index intact and skip wasted
                                  encrypt cycles + WAL amplification.
       * updated_at + topic    -> always written.
+
+    Raises EntryNotFoundError if the entry does not exist, and
+    EntryTextTooLongError, writing nothing, if the final text of a changed
+    field is over its cap. A field left unchanged is not checked.
     """
     assert conn.is_in_transaction(), "entries.update: caller must wrap in conn.transaction()"  # noqa: S101
     # FOR UPDATE locks the row; mode='append' needs the existing content to
@@ -512,30 +529,27 @@ async def update(
     # when needed.
     new_content: str | None = None
     new_reasoning: str | None = None
-    if content_changed:
+    if content is not None:
+        old_content: str | None = None
         if mode == "append":
             old_content = _decrypt_content_field(cipher, row, "content_encrypted", "content_nonce")
             if old_content is None:
                 raise RuntimeError(
                     f"Entry {entry_id}: content decrypted to None; schema invariant violated"
                 )
-            new_content = f"{old_content}\n\n{content}".strip()
-        elif mode == "replace":
-            new_content = content
-        else:
+        elif mode != "replace":
             msg = f"Invalid mode '{mode}'. Use 'replace' or 'append'."
             raise ValueError(msg)
-    if reasoning_changed:
-        if mode == "append":
-            old_reasoning = _decrypt_content_field(
-                cipher, row, "reasoning_encrypted", "reasoning_nonce"
-            )
-            if old_reasoning:
-                new_reasoning = f"{old_reasoning}\n\n{reasoning}".strip()
-            else:
-                new_reasoning = reasoning
-        else:
-            new_reasoning = reasoning
+        new_content = _joined_within_cap("content", old_content, content, MAX_ENTRY_CONTENT_CHARS)
+    if reasoning is not None:
+        old_reasoning = (
+            _decrypt_content_field(cipher, row, "reasoning_encrypted", "reasoning_nonce")
+            if mode == "append"
+            else None
+        )
+        new_reasoning = _joined_within_cap(
+            "reasoning", old_reasoning, reasoning, MAX_ENTRY_REASONING_CHARS
+        )
 
     now = datetime_cls.now(UTC)
 

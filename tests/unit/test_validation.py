@@ -9,6 +9,8 @@ import gubbi.constants
 import gubbi.tools.constants
 from gubbi.constants import MAX_MSG_CHARS, MSG_TRUNCATION_MARKER
 from gubbi.validation import (
+    clean_capped_text,
+    clean_tags,
     harden_llm_topic_path,
     sanitize_freetext,
     sanitize_label,
@@ -316,8 +318,67 @@ class TestTruncateSyncedMessage:
         assert second == first
         assert second_cut is False
 
-    def test_tool_layer_reexports_the_same_cap(self) -> None:
-        assert gubbi.tools.constants.MAX_MSG_CHARS is gubbi.constants.MAX_MSG_CHARS
+    @pytest.mark.parametrize(
+        "name", ["MAX_MSG_CHARS", "MAX_ENTRY_CONTENT_CHARS", "MAX_ENTRY_REASONING_CHARS"]
+    )
+    def test_tool_layer_reexports_the_same_cap(self, name: str) -> None:
+        assert getattr(gubbi.tools.constants, name) is getattr(gubbi.constants, name)
+
+
+class TestCleanCappedText:
+    """Text that is rejected, never cut, when it is over its cap."""
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            pytest.param("", "", id="empty"),
+            pytest.param("x" * 10, "x" * 10, id="exactly_at_cap"),
+            pytest.param("\U0001f600" * 10, "\U0001f600" * 10, id="cap_counts_characters"),
+            pytest.param("a\x00\tb\nc", "a\tb\nc", id="control_characters_removed"),
+            pytest.param("a\ud83db\udc00", "a\ufffdb\ufffd", id="lone_surrogates_replaced"),
+        ],
+    )
+    def test_returns_cleaned_text(self, raw: str, expected: str) -> None:
+        assert clean_capped_text("content", raw, 10) == expected
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            pytest.param("x" * 11, id="one_over"),
+            pytest.param("\x00" * 11, id="over_only_before_cleaning"),
+        ],
+    )
+    def test_rejects_raw_text_over_the_cap(self, raw: str) -> None:
+        with pytest.raises(ValueError, match=r"^reasoning exceeds 10 characters$"):
+            clean_capped_text("reasoning", raw, 10)
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            pytest.param('<parameter name="x">', id="plain"),
+            pytest.param("</para\x00meter>", id="visible_only_after_cleaning"),
+        ],
+    )
+    def test_rejects_tool_call_syntax(self, raw: str) -> None:
+        with pytest.raises(ValueError, match="unparsed tool-call syntax"):
+            clean_capped_text("content", raw, 100)
+
+
+class TestCleanTags:
+    """Tag lists: labels are cleaned, and the ones left empty are counted."""
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            pytest.param([], ([], 0), id="empty_list"),
+            pytest.param(["a!", "\u0939\u093f"], (["a", "\u0939\u093f"], 0), id="all_kept"),
+            pytest.param(["!!", "work", "\ud800"], (["work"], 2), id="some_dropped"),
+        ],
+    )
+    def test_cleans_and_counts_dropped(
+        self, raw: list[str], expected: tuple[list[str], int]
+    ) -> None:
+        assert clean_tags(raw) == expected
 
 
 class TestSlugify:

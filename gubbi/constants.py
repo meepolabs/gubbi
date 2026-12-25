@@ -63,6 +63,14 @@ MAX_MSG_CHARS: Final = 20_000
 # Appended inside MAX_MSG_CHARS when a message is cut.
 MSG_TRUNCATION_MARKER: Final = "[truncated]"
 
+# -- Entry text limits ---------------------------------------------------------
+
+# Content cap. Tight because an entry headline should be scannable, not a wall of text.
+MAX_ENTRY_CONTENT_CHARS: Final = 1_000
+# Reasoning cap. Larger than content because reasoning captures tradeoffs and
+# context and is only loaded on full read.
+MAX_ENTRY_REASONING_CHARS: Final = 5_000
+
 # -- Pagination -----------------------------------------------------------------
 
 DEFAULT_PAGE_SIZE: Final = 10  # Default repository pagination size

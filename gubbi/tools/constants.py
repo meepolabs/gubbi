@@ -2,19 +2,12 @@
 
 from typing import Final
 
+from gubbi.constants import MAX_ENTRY_CONTENT_CHARS as MAX_ENTRY_CONTENT_CHARS
+from gubbi.constants import MAX_ENTRY_REASONING_CHARS as MAX_ENTRY_REASONING_CHARS
 from gubbi.constants import MAX_MSG_CHARS as MAX_MSG_CHARS
 
 # Allowed message roles when saving conversations
 KEEP_ROLES: Final = frozenset({"user", "assistant"})
-
-# Per-entry content character cap -- applied pre-sanitization in journal_append_entry
-# and journal_update_entry so we report the real input size, not the post-strip size.
-# Tight cap because an entry "headline" should be scannable, not a wall of text.
-MAX_ENTRY_CONTENT_CHARS: Final = 1_000
-
-# Per-entry reasoning character cap -- larger than content because reasoning
-# captures tradeoffs/context and is only loaded on full read.
-MAX_ENTRY_REASONING_CHARS: Final = 5_000
 
 # Briefing / context tool display limits
 BRIEFING_MAX_TOPICS: Final = 20
