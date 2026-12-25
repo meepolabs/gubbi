@@ -2,9 +2,9 @@
 
 The action installs the hash-pinned closure in ``deployment/poetry-requirements.txt``,
 the same file the production image installs from. Workflows and actions are parsed
-with PyYAML, so a commented-out step does not count. The action's script is run with
-stand-ins for ``python`` and ``pip``, which shows what it asks pip for without a
-network.
+with PyYAML, so a commented-out step does not count. The action's script is scanned,
+then run with stand-ins for ``python`` and ``pip`` and with every path it is given
+under ``tmp_path``, which shows what it asks pip for.
 """
 
 from __future__ import annotations
@@ -42,6 +42,8 @@ _CALLS_POETRY = re.compile(
 _PIP_INSTALLS_POETRY_BY_NAME = re.compile(
     r"\bpip(?:x|[\d.]+)?\b[^\n;&|]*\binstall\b[^\n;&|]*(?<![\w./-])poetry(?![\w./-])"
 )
+# A path that continues a variable, substitution or relative path is not absolute.
+_ABSOLUTE_PATH = re.compile(r"(?<![\w.})])/(?!dev/null\b)")
 
 Step = dict[str, Any]
 
@@ -87,6 +89,10 @@ def _bypasses_the_action(step: Step) -> bool:
         or "install.python-poetry.org" in script
         or _PIP_INSTALLS_POETRY_BY_NAME.search(script) is not None
     )
+
+
+def _names_an_absolute_path(step: Step) -> bool:
+    return _ABSOLUTE_PATH.search(_script(step)) is not None
 
 
 def _poetry_jobs() -> dict[str, list[Step]]:
@@ -212,10 +218,64 @@ chmod +x "$3/bin/pip" "$3/bin/poetry" "$3/bin/python"
 """
 
 
+# What the action's script and the stand-in above call besides shell builtins.
+_LINKED_TOOLS = ("chmod", "cp", "ln", "mkdir")
+
+
 class ActionRun(NamedTuple):
     pip_args: list[str]
     path_entries: list[str]
     exported: list[str]
+
+
+def _tool_dir(tmp_path: Path) -> Path:
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "python").write_text(_FAKE_PYTHON, encoding="utf-8")
+    (tools / "python").chmod(0o755)
+    for name in _LINKED_TOOLS:
+        real = shutil.which(name)
+        assert real is not None, f"{name} is required to run the action's script"
+        (tools / name).symlink_to(real)
+    return tools
+
+
+def _run_script(
+    tmp_path: Path, script: str, in_project: str = "false"
+) -> subprocess.CompletedProcess[str]:
+    """Scan ``script``, then run it as the action's step with its environment under ``tmp_path``."""
+    step = {"run": script}
+    assert not _bypasses_the_action(step), "not run: the script installs Poetry another way"
+    assert not _names_an_absolute_path(step), "not run: the script names an absolute path"
+    bash = shutil.which("bash")
+    assert bash is not None
+
+    directories = {
+        "HOME": tmp_path / "home",
+        "TMPDIR": tmp_path / "tmp",
+        "RUNNER_TEMP": tmp_path / "runner-temp",
+        "GITHUB_ACTION_PATH": tmp_path / "checkout" / _ACTION_DIR.relative_to(_ROOT),
+    }
+    for directory in directories.values():
+        directory.mkdir(parents=True)
+    return subprocess.run(  # noqa: S603
+        [bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        cwd=tmp_path / "checkout",
+        env={
+            # Links to single tools, because a system directory would also bring its
+            # network clients, package installers and python.
+            "PATH": str(_tool_dir(tmp_path)),
+            **{name: str(directory) for name, directory in directories.items()},
+            "GITHUB_PATH": str(tmp_path / "path"),
+            "GITHUB_ENV": str(tmp_path / "env"),
+            "VIRTUALENVS_IN_PROJECT": in_project,
+            "PIP_ARGS": str(tmp_path / "pip-args"),
+        },
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
 
 
 def _run_action(tmp_path: Path, in_project: str) -> ActionRun:
@@ -224,32 +284,85 @@ def _run_action(tmp_path: Path, in_project: str) -> ActionRun:
     assert steps[0]["env"] == {
         "VIRTUALENVS_IN_PROJECT": f"${{{{ inputs.{_IN_PROJECT_INPUT} }}}}",
     }
-    bash = shutil.which("bash")
-    assert bash is not None
-
-    stubs = tmp_path / "stubs"
-    stubs.mkdir()
-    (stubs / "python").write_text(_FAKE_PYTHON, encoding="utf-8")
-    (stubs / "python").chmod(0o755)
-    pip_args, path_file, env_file = (tmp_path / n for n in ("pip-args", "path", "env"))
-    subprocess.run(  # noqa: S603
-        [bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", steps[0]["run"]],
-        env={
-            "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
-            "RUNNER_TEMP": str(tmp_path / "runner-temp"),
-            "GITHUB_ACTION_PATH": str(_ACTION_DIR),
-            "GITHUB_PATH": str(path_file),
-            "GITHUB_ENV": str(env_file),
-            "VIRTUALENVS_IN_PROJECT": in_project,
-            "PIP_ARGS": str(pip_args),
-        },
-        check=True,
-        capture_output=True,
-        timeout=30,
-    )
+    _run_script(tmp_path, steps[0]["run"], in_project)
     return ActionRun(
-        *(f.read_text(encoding="utf-8").splitlines() for f in (pip_args, path_file, env_file))
+        *(
+            (tmp_path / name).read_text(encoding="utf-8").splitlines()
+            for name in ("pip-args", "path", "env")
+        )
     )
+
+
+@pytest.mark.parametrize(
+    ("script", "expected"),
+    [
+        pytest.param("/usr/bin/true", True, id="command"),
+        pytest.param('"/usr/bin/true"', True, id="quoted"),
+        pytest.param("tool=/usr/bin/true", True, id="assigned"),
+        pytest.param('PATH="$PATH:/usr/bin"', True, id="path-entry"),
+        pytest.param('"$home/bin/poetry" --version', False, id="under-a-variable"),
+        pytest.param('"${home}/bin/poetry" --version', False, id="under-a-braced-variable"),
+        pytest.param('ls "$(pwd)/bin"', False, id="under-a-substitution"),
+        pytest.param('ls "$home/../../deployment"', False, id="parent-directories"),
+        pytest.param("true >/dev/null", False, id="dev-null"),
+    ],
+)
+def test_the_scan_recognises_an_absolute_path(script: str, expected: bool) -> None:
+    assert _names_an_absolute_path({"run": script}) is expected
+
+
+@pytest.mark.parametrize(
+    ("line", "reason"),
+    [
+        pytest.param(": install.python-poetry.org", "another way", id="other-installer"),
+        pytest.param(": /usr/bin/true", "absolute path", id="absolute-path"),
+    ],
+)
+def test_a_script_the_scan_rejects_is_not_run(tmp_path: Path, line: str, reason: str) -> None:
+    with pytest.raises(AssertionError, match=reason):
+        _run_script(tmp_path, f'echo ran > "$GITHUB_ENV"\n{line}\n')
+
+    assert not (tmp_path / "env").exists()
+
+
+def test_the_script_finds_only_the_linked_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    absent = ["curl", "wget", "pip", "pipx", "uv", "python3", "poetry"]
+    caller_bin = tmp_path / "caller-bin"
+    caller_bin.mkdir()
+    for name in absent:
+        (caller_bin / name).write_text("#!/bin/sh\n", encoding="utf-8")
+        (caller_bin / name).chmod(0o755)
+    monkeypatch.setenv("PATH", str(caller_bin), prepend=os.pathsep)
+    names = " ".join([*absent, *_LINKED_TOOLS, "python"])
+
+    found = _run_script(
+        tmp_path, f'for name in {names}; do command -v "$name" || true; done'
+    ).stdout.splitlines()
+
+    assert found == [str(tmp_path / "tools" / name) for name in (*_LINKED_TOOLS, "python")]
+
+
+def test_the_script_environment_holds_only_paths_under_tmp_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SET_BY_THE_CALLER", "1")
+    set_by_bash = {"SHLVL", "_"}
+
+    lines = _run_script(
+        tmp_path, 'for name in $(compgen -e); do echo "$name=${!name}"; done'
+    ).stdout.splitlines()
+    env = dict(line.split("=", 1) for line in lines)
+
+    assert {"HOME", "TMPDIR", "PATH", "PWD"} <= set(env)
+    assert "SET_BY_THE_CALLER" not in env
+    outside = {
+        name: value
+        for name, value in env.items()
+        if name not in set_by_bash and not Path(value).is_relative_to(tmp_path)
+    }
+    assert outside == {"VIRTUALENVS_IN_PROJECT": "false"}
 
 
 def test_the_action_installs_only_hashed_wheels_from_the_image_requirements(
@@ -260,7 +373,9 @@ def test_the_action_installs_only_hashed_wheels_from_the_image_requirements(
     assert args[0] == "install"
     assert {"--require-hashes", "--only-binary=:all:"} <= set(args)
     assert args.count("-r") == 1
-    assert Path(args[args.index("-r") + 1]).resolve() == _REQUIREMENTS
+    requirements = Path(args[args.index("-r") + 1]).resolve()
+    checkout = (tmp_path / "checkout").resolve()
+    assert requirements.relative_to(checkout) == _REQUIREMENTS.relative_to(_ROOT)
     assert [a for a in args[1:] if not a.startswith("-")] == [args[args.index("-r") + 1]]
 
 
