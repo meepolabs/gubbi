@@ -1,5 +1,7 @@
 """Tests for input validation, sanitization, and path traversal prevention."""
 
+import unicodedata
+
 import pytest
 from pydantic import ValidationError
 
@@ -15,6 +17,17 @@ from gubbi.validation import (
     validate_title,
     validate_topic,
 )
+
+# One title per script. Each is already NFC and holds only title characters.
+_TITLES_BY_SCRIPT = [
+    pytest.param("Résumé über Straße", id="accented_latin"),
+    pytest.param("Tiếng Việt", id="stacked_accents"),
+    pytest.param("हिन्दी बातचीत", id="hindi"),
+    pytest.param("ประชุมที่บ้าน", id="thai"),
+    pytest.param("اجتماعٌ ٣", id="arabic_with_vowel_mark_and_digit"),
+    pytest.param("ガーデンの計画 2025", id="japanese"),
+    pytest.param("한국어", id="korean"),
+]
 
 
 class TestTopicValidation:
@@ -46,6 +59,8 @@ class TestTopicValidation:
             pytest.param("", id="reject_empty"),
             pytest.param("../secrets", id="reject_dot_dot"),
             pytest.param("work/", id="reject_trailing_slash"),
+            pytest.param("café", id="reject_accented_letter"),
+            pytest.param("計画", id="reject_non_latin_letters"),
         ],
     )
     def test_invalid_topic_raises(self, raw: str) -> None:
@@ -87,6 +102,99 @@ class TestTitleValidation:
     def test_truncates_too_long(self) -> None:
         result = validate_title("A" * 200)
         assert len(result) <= 100
+
+    @pytest.mark.parametrize("raw", _TITLES_BY_SCRIPT)
+    def test_keeps_titles_in_any_script(self, raw: str) -> None:
+        assert unicodedata.is_normalized("NFC", raw)
+        assert validate_title(raw) == raw
+
+    @pytest.mark.parametrize("raw", _TITLES_BY_SCRIPT)
+    def test_decomposed_spelling_gives_the_composed_title(self, raw: str) -> None:
+        assert validate_title(unicodedata.normalize("NFD", raw)) == raw
+
+    @pytest.mark.parametrize(
+        "removed",
+        [
+            pytest.param("\x00", id="nul"),
+            pytest.param("\x1b", id="escape"),
+            pytest.param("\x85", id="c1_control"),
+            pytest.param("\u200b", id="zero_width_space"),
+            pytest.param("\u200c", id="zero_width_non_joiner"),
+            pytest.param("\u200d", id="zero_width_joiner"),
+            pytest.param("\ufeff", id="byte_order_mark"),
+            pytest.param("\u202e", id="bidi_override"),
+            pytest.param("\u2067", id="bidi_isolate"),
+            pytest.param("\u034f", id="grapheme_joiner"),
+            pytest.param("\u3164", id="hangul_filler"),
+            pytest.param("\ufe0f", id="variation_selector"),
+            pytest.param("\U000e0100", id="supplementary_variation_selector"),
+            pytest.param("\ud800", id="lone_surrogate"),
+        ],
+    )
+    def test_removes_control_and_invisible_characters(self, removed: str) -> None:
+        assert validate_title(f"ab{removed}cd") == "abcd"
+        with pytest.raises(ValueError):
+            validate_title(removed)
+
+    def test_composes_a_pair_left_adjacent_by_a_removal(self) -> None:
+        assert validate_title("cafe\u200b\u0301") == "café"
+
+    def test_removed_symbol_leaves_no_mark_in_either_spelling(self) -> None:
+        # The not-equal sign decomposes to an equals sign plus a combining mark.
+        assert validate_title("a\u2260b") == "ab"
+        assert validate_title("a=\u0338b") == "ab"
+
+    def test_title_may_end_in_a_combining_mark(self) -> None:
+        title = "हिन्दी"
+        assert unicodedata.category(title[-1]) == "Mc"
+        assert validate_title(title) == title
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            pytest.param("\u0301abc", "abc", id="at_the_start"),
+            pytest.param("Plan 1\ufe0f\u20e3", "Plan 1\u20e3", id="kept_on_its_digit"),
+            pytest.param("Top #\ufe0f\u20e3 picks", "Top picks", id="base_was_removed"),
+        ],
+    )
+    def test_drops_marks_without_a_base_character(self, raw: str, expected: str) -> None:
+        assert validate_title(raw) == expected
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            pytest.param("\u0301", id="mark_only"),
+            pytest.param("\U0001f389\U0001f680", id="emoji_only"),
+            pytest.param("#\ufe0f\u20e3", id="keycap_emoji_only"),
+            pytest.param("-abc", id="leading_hyphen"),
+            pytest.param("_\u0301abc", id="leading_underscore_with_mark"),
+            pytest.param("abc-", id="trailing_hyphen"),
+        ],
+    )
+    def test_refuses_title_without_a_letter_or_digit_at_the_start_or_an_open_end(
+        self, raw: str
+    ) -> None:
+        with pytest.raises(ValueError):
+            validate_title(raw)
+
+    @pytest.mark.parametrize("separator", [" ", "-", "_"])
+    def test_cut_that_lands_on_a_separator_is_trimmed(self, separator: str) -> None:
+        assert validate_title("計" * 99 + separator + "画" * 20) == "計" * 99
+
+    def test_length_is_counted_after_composition(self) -> None:
+        assert validate_title("e\u0301" * 100) == "é" * 100
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            *_TITLES_BY_SCRIPT,
+            pytest.param("e\u0301" * 150, id="cut"),
+            pytest.param("a - _ b", id="separators"),
+        ],
+    )
+    def test_second_pass_returns_same_title(self, raw: str) -> None:
+        first = validate_title(raw)
+        assert validate_title(first) == first
 
 
 class TestSanitizeLabel:
@@ -205,6 +313,37 @@ class TestSlugify:
     )
     def test_slugify(self, raw: str, expected: str) -> None:
         assert slugify(raw) == expected
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            pytest.param("Été à Paris", "été-à-paris", id="accented_latin"),
+            pytest.param("ガーデンの 計画", "ガーデンの-計画", id="japanese"),
+            pytest.param("हिन्दी बात", "हिन्दी-बात", id="hindi_keeps_marks"),
+        ],
+    )
+    def test_keeps_letters_of_any_script(self, raw: str, expected: str) -> None:
+        assert slugify(raw) == expected
+
+    @pytest.mark.parametrize("raw", _TITLES_BY_SCRIPT)
+    def test_both_spellings_give_the_same_non_empty_slug(self, raw: str) -> None:
+        slug = slugify(raw)
+        assert slug
+        assert slugify(unicodedata.normalize("NFD", raw)) == slug
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            *_TITLES_BY_SCRIPT,
+            # Lowercase j with caron exists precomposed; the uppercase does not.
+            pytest.param("J\u030c", id="composes_only_once_lowercased"),
+            pytest.param("İstanbul", id="lowercases_to_two_characters"),
+        ],
+    )
+    def test_slug_is_nfc_and_stable(self, raw: str) -> None:
+        slug = slugify(raw)
+        assert unicodedata.is_normalized("NFC", slug)
+        assert slugify(slug) == slug
 
 
 class TestHardenLLMTopicPath:

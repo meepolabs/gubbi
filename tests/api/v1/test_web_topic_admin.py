@@ -327,6 +327,24 @@ class TestWebTopicRename:
         assert meta["old_path"] == "work/old"
         assert meta["new_path"] == "work/new"
 
+    async def test_rename_stores_a_japanese_title(
+        self, client_a: AsyncClient, admin_pool: asyncpg.Pool, user_a: UUID
+    ) -> None:
+        async with admin_pool.acquire() as conn:
+            tid = await _seed_topic(conn, _USER_A, "garden")
+
+        # The first letter is sent as a base letter plus a combining mark.
+        resp = await client_a.post(
+            f"{TOPICS_ENDPOINT}/{tid}/rename",
+            json={"path": "garden", "title": "カ\u3099ーデンの計画"},
+            headers=_HDR_A,
+        )
+
+        assert resp.status_code == 200, resp.text
+        async with admin_pool.acquire() as conn:
+            title = await conn.fetchval("SELECT title FROM topics WHERE id = $1", tid)
+        assert title == "ガーデンの計画"
+
     async def test_rename_path_collision_returns_409(
         self,
         client_a: AsyncClient,

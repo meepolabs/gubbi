@@ -209,6 +209,42 @@ class TestIngestEndpoint:
             assert row["platform_id"] == "conv-readback-001"
             assert row["id"] is not None
 
+    @pytest.mark.parametrize(
+        ("platform_id", "raw_title", "is_kept"),
+        [
+            pytest.param("conv-title-ja", "ガーデンの計画", True, id="japanese"),
+            pytest.param("conv-title-emoji", "\U0001f389\U0001f680", False, id="emoji_only"),
+        ],
+    )
+    async def test_synced_title_is_kept_or_falls_back(
+        self,
+        client: AsyncClient,
+        pool: asyncpg.Pool,
+        platform_id: str,
+        raw_title: str,
+        is_kept: bool,
+    ) -> None:
+        payload = _build_conv_payload(platform_id, title=raw_title)
+        response = await client.post(
+            ENDPOINT,
+            json={"source": "zip_upload", "conversations": [payload]},
+            headers={"X-Auth-User-Id": str(TEST_USER_ID)},
+        )
+        assert response.status_code == 200
+
+        row = await pool.fetchrow(
+            "SELECT title_encrypted, title_nonce, slug FROM conversations WHERE platform_id = $1",
+            platform_id,
+        )
+        cipher = ContentCipher({1: bytes([1]) * 32})
+        title = cipher.decrypt(row["title_encrypted"], row["title_nonce"])
+        if is_kept:
+            assert title == raw_title
+            assert row["slug"] == raw_title
+        else:
+            assert title.startswith("Conversation 20")
+            assert row["slug"].startswith("conversation-20")
+
     async def test_message_ids_are_stored_with_their_messages(
         self,
         client: AsyncClient,

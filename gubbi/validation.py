@@ -1,6 +1,7 @@
 """Input validation and sanitization utilities."""
 
 import re
+import unicodedata
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -80,16 +81,33 @@ def reject_tool_call_syntax(text: str) -> None:
             )
 
 
+_MAX_TITLE_CHARS = 100
+# Bounds the per-character work and the cost of normalizing long runs of
+# combining marks; far more raw text than any 100-character title needs.
+_MAX_RAW_TITLE_CHARS = 2_000
+
+_TEXT_CATEGORIES = frozenset({"Lu", "Ll", "Lt", "Lm", "Lo", "Nd", "Mn", "Mc", "Me"})
+# Code points that Unicode files as letters or marks but that render as nothing
+# (Default_Ignorable_Code_Point): fillers, joiners and variation selectors.
+_INVISIBLE_TEXT = re.compile(
+    r"[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u3164\ufe00-\ufe0f\uffa0"
+    r"\U000e0100-\U000e01ef]"
+)
+
+
+def _is_text_char(char: str) -> bool:
+    """Return True for a visible letter, decimal digit or combining mark of any script."""
+    return unicodedata.category(char) in _TEXT_CATEGORIES and not _INVISIBLE_TEXT.match(char)
+
+
+def _is_combining_mark(char: str) -> bool:
+    return unicodedata.category(char).startswith("M")
+
+
 # Validation patterns
 # Matches 1-2 level paths: "work", "work/acme", "hobbies/my-project"
 # Prevents path traversal, requires lowercase alphanumeric with hyphens
 TOPIC_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*(?:/[a-z0-9]+(?:-[a-z0-9]+)*)?$")
-# Matches titles 1-100 chars after sanitization
-TITLE_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9 _-]{0,98}[a-zA-Z0-9]$|^[a-zA-Z0-9]$")
-# Chars to strip from titles before validation
-_TITLE_STRIP = re.compile(r"[^a-zA-Z0-9 _-]")
-# Matches any non-alphanumeric sequence for slug conversion
-SLUG_PATTERN = re.compile(r"[^a-z0-9]+")
 # Date format: YYYY-MM-DD
 DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -150,21 +168,41 @@ def harden_llm_topic_path(raw: str | None, *, max_len: int = 256) -> str | None:
         return None
 
 
-def validate_title(value: str) -> str:
-    """Sanitize and validate a conversation title.
+def _strip_title(value: str) -> str:
+    """Keep title characters, with runs of spaces collapsed and edge spaces removed.
 
-    Strips leading/trailing whitespace, removes disallowed punctuation
-    (e.g. colons, parentheses, apostrophes), and enforces 1-100 chars.
+    A combining mark left at the start or after a space has lost its base
+    character (the keycap mark of an emoji, for example) and is dropped too.
     """
-    value = value.strip()
-    value = _TITLE_STRIP.sub("", value).strip()
-    # Collapse multiple spaces
-    value = re.sub(r" {2,}", " ", value)
-    value = value[:100]
-    if not value or not TITLE_PATTERN.match(value):
+    kept: list[str] = []
+    for char in value:
+        if char not in " _-" and not _is_text_char(char):
+            continue
+        is_after_gap = not kept or kept[-1] == " "
+        if is_after_gap and (char == " " or _is_combining_mark(char)):
+            continue
+        kept.append(char)
+    return "".join(kept).rstrip(" ")
+
+
+def validate_title(value: str) -> str:
+    """Sanitize and validate a conversation or topic title.
+
+    Keeps letters, decimal digits and combining marks of any script plus space,
+    hyphen and underscore; removes everything else. The result is NFC, 1-100
+    characters, and starts with a letter or digit.
+    """
+    # NFC on both sides of the strip: before, so that both spellings of a
+    # character are kept or removed together; after, because a removal can
+    # leave a pair that composes.
+    value = unicodedata.normalize("NFC", value[:_MAX_RAW_TITLE_CHARS])
+    value = unicodedata.normalize("NFC", _strip_title(value))
+    if len(value) > _MAX_TITLE_CHARS:
+        value = value[:_MAX_TITLE_CHARS].rstrip(" _-")
+    if not value or not _is_text_char(value[0]) or not _is_text_char(value[-1]):
         msg = (
             "Title could not be sanitized to a valid value. "
-            "Use alphanumeric characters with spaces, hyphens, or underscores."
+            "Use letters and digits with spaces, hyphens, or underscores."
         )
         raise ValueError(msg)
     return value
@@ -210,7 +248,8 @@ def is_future_date(value: str, timezone: str = "UTC") -> bool:
 
 
 def slugify(text: str) -> str:
-    """Convert text to a URL-safe slug for filenames."""
-    slug = text.lower().strip()
-    slug = SLUG_PATTERN.sub("-", slug)
-    return slug.strip("-")
+    """Convert text to a lowercase NFC slug: letters, digits and marks joined by hyphens."""
+    # Lowercasing can leave a pair that composes, so normalize again after it.
+    lowered = unicodedata.normalize("NFC", unicodedata.normalize("NFC", text).lower())
+    separated = "".join(char if _is_text_char(char) else "-" for char in lowered)
+    return re.sub(r"-{2,}", "-", separated).strip("-")
