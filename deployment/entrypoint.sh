@@ -16,7 +16,7 @@ if [ "$MOUNT_UID" != "0" ]; then
 fi
 
 # Ensure journal subdirectories exist before appuser needs them
-mkdir -p /app/journal/knowledge /app/journal/conversations_json /app/logs
+mkdir -p /app/journal/knowledge /app/logs
 
 # Fix ownership of app-internal directories (including ONNX model volume)
 chown -R appuser:appuser /src /app/journal /app/logs /home/appuser/.cache 2>/dev/null || true

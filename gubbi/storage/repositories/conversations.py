@@ -6,15 +6,11 @@ The ConversationMixin class is removed; DatabaseStorage inheritance is no longer
 
 from __future__ import annotations
 
-import json
-import logging
 from dataclasses import dataclass
 from datetime import UTC
 from datetime import date as date_cls
 from datetime import datetime as datetime_cls
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
-from uuid import uuid4
 
 import structlog
 
@@ -42,7 +38,6 @@ __all__: list[str] = [
     "ExtractionState",
     "SaveConversationResult",
     "count_conversations",
-    "delete_superseded_json_archive",
     "get_conversation",
     "get_extraction_state",
     "get_processed_at",
@@ -59,12 +54,7 @@ __all__: list[str] = [
     "upsert_linked_entry",
 ]
 
-# ``logger`` is the canonical async-context logger (used inside async
-# repository functions). ``_sync_log`` covers the sync archive-cleanup
-# helper (``delete_superseded_json_archive``); ``structlog.AsyncBoundLogger``
-# emits return coroutines that cannot be used from sync callers.
 logger = structlog.get_logger(__name__)
-_sync_log = logging.getLogger(__name__)
 
 
 def _parse_ts(ts: str | None) -> datetime_cls | None:
@@ -79,26 +69,6 @@ def _parse_ts(ts: str | None) -> datetime_cls | None:
         return datetime_cls.fromisoformat(ts)
     except ValueError:
         return None
-
-
-# -- JSON archive --------------------------------------------------------------
-
-
-def _write_conversation_json(
-    conversations_json_dir: Path,
-    file_id: str,
-    meta: ConversationMeta,
-    messages: list[Message],
-) -> str:
-    """Write conversation JSON archive. Returns the relative path string."""
-    conversations_json_dir.mkdir(parents=True, exist_ok=True)
-    out_path = conversations_json_dir / f"{file_id}.json"
-    payload = {
-        "meta": meta.model_dump(exclude={"id"}),
-        "messages": [m.model_dump() for m in messages],
-    }
-    out_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-    return f"conversations_json/{file_id}.json"
 
 
 def _row_to_meta(
@@ -212,27 +182,17 @@ def _decrypt_message_content_soft(cipher: ContentCipher, row: Any) -> tuple[str,
 
 
 class SaveConversationResult(NamedTuple):
-    """Result of ``save_conversation``.
-
-    ``superseded_json_path`` is the **previous** ``json_path`` of an
-    updated conversation whose archive file has been replaced by a new
-    one, else ``None``. The caller is responsible for deleting the
-    superseded file via ``delete_superseded_json_archive`` AFTER the
-    enclosing transaction has committed -- see ``save_conversation`` for
-    the full contract.
-    """
+    """Result of ``save_conversation``."""
 
     conversation_id: int
     summary: str
     is_update: bool
     linked_entry_id: int
-    superseded_json_path: str | None
 
 
 async def save_conversation(
     conn: asyncpg.Connection,
     cipher: ContentCipher,
-    conversations_json_dir: Path,
     topic: str,
     title: str,
     messages: list[Message],
@@ -251,31 +211,6 @@ async def save_conversation(
     assert ``conn.is_in_transaction()`` at entry and raise
     AssertionError in non-prod if called outside a transaction.
     Single-statement read methods do not require a transaction.
-
-    Returns a ``SaveConversationResult`` named tuple. The
-    ``superseded_json_path`` field is the **previous** ``json_path`` of
-    an updated conversation that has been replaced by a new archive
-    file, else ``None``.
-
-    The caller is responsible for deleting the superseded file via
-    ``delete_superseded_json_archive`` AFTER the enclosing transaction has
-    committed. If the transaction rolls back, the conversations row
-    reverts to the previous ``json_path`` -- so the file MUST still exist
-    on disk at that point. Performing the delete inside the transaction
-    body would leave a dangling reference on rollback.
-
-    Design: JSON archive is written to disk BEFORE the DB writes using a
-    UUID filename. That way ``json_path`` is known at INSERT time and can be
-    committed atomically with the rest of the row -- no separate UPDATE needed.
-
-    Failure modes:
-    - File write fails -> DB writes never run, clean state.
-    - Caller's transaction rolls back -> the new UUID archive file is
-      unreferenced (no row points to it); harmless on disk.
-    - Caller's transaction rolls back on a re-save -> the previous
-      archive file survives because ``save_conversation`` never deletes
-      it; the row reverts to that path and remains internally
-      consistent.
     """
     transaction_required = "conversations.save_conversation: caller must wrap in conn.transaction()"
     assert conn.is_in_transaction(), transaction_required  # noqa: S101
@@ -286,35 +221,7 @@ async def save_conversation(
     now = datetime_cls.now(UTC)
     participants = sorted({m.role for m in messages})
 
-    # Pre-check: validate topic exists early and get canonical_created + json_path for re-saves.
     topic_id = await get_topic_id(conn, topic)
-    existing_row = await conn.fetchrow(
-        "SELECT created_at, json_path FROM conversations"
-        " WHERE topic_id = $1 AND slug = $2 AND platform_id IS NULL",
-        topic_id,
-        slug,
-    )
-    canonical_created = (
-        existing_row["created_at"].date().isoformat() if existing_row else conversation_date
-    )
-    old_json_path: str | None = existing_row["json_path"] if existing_row else None
-
-    # --- Phase 1: Write JSON archive BEFORE transaction ---
-    meta = ConversationMeta(
-        source=source,
-        title=title,
-        topic=topic,
-        tags=tags or [],
-        created=canonical_created,
-        updated=now.date().isoformat(),
-        summary=summary,
-        participants=participants,
-        message_count=len(messages),
-    )
-    json_path = _write_conversation_json(conversations_json_dir, str(uuid4()), meta, messages)
-
-    # --- Phase 2: All DB writes in a single transaction, json_path included ---
-    # topic_id already verified and fetched in the pre-check above -- no need to re-query.
     conv_id, is_update = await _upsert_conversation_record(
         conn,
         cipher,
@@ -327,7 +234,6 @@ async def save_conversation(
         participants,
         messages,
         conversation_date,
-        json_path,
     )
 
     # Always rewrite messages on save (insert or update).
@@ -346,38 +252,12 @@ async def save_conversation(
         topic_id,
     )
 
-    superseded_json_path = (
-        old_json_path if is_update and old_json_path and old_json_path != json_path else None
-    )
     return SaveConversationResult(
         conversation_id=conv_id,
         summary=summary,
         is_update=is_update,
         linked_entry_id=linked_entry_id,
-        superseded_json_path=superseded_json_path,
     )
-
-
-def delete_superseded_json_archive(conversations_json_dir: Path, json_path: str) -> None:
-    """Delete a superseded conversation JSON archive. Best-effort.
-
-    Callers MUST invoke this only AFTER the database transaction that
-    updated the row's ``json_path`` has committed. Deleting earlier
-    would leave a dangling reference if the transaction rolls back.
-
-    Only the basename of ``json_path`` is used; any directory components
-    are stripped via ``Path(json_path).name``. Symlinks are skipped (the
-    function is a no-op if the resolved candidate is a symlink) so a
-    deliberately-symlinked archive is never silently followed and
-    unlinked. ``OSError`` from ``unlink`` is logged and swallowed --
-    archive cleanup must not fail the surrounding request.
-    """
-    try:
-        candidate = Path(conversations_json_dir / Path(json_path).name)
-        if not candidate.is_symlink():
-            candidate.unlink(missing_ok=True)
-    except OSError:
-        _sync_log.exception("Failed to delete superseded JSON archive: %s", json_path)
 
 
 async def _upsert_conversation_record(
@@ -392,7 +272,6 @@ async def _upsert_conversation_record(
     participants: Sequence[str],
     messages: list[Message],
     conversation_date: str,
-    json_path: str,
 ) -> tuple[int, bool]:
     """Insert or update the conversations row.
 
@@ -411,12 +290,12 @@ async def _upsert_conversation_record(
         INSERT INTO conversations
             (topic_id, title_encrypted, title_nonce, slug, source,
              summary_encrypted, summary_nonce, tags, participants,
-             message_count, user_id, created_at, updated_at, json_path, search_vector)
+             message_count, user_id, created_at, updated_at, search_vector)
         VALUES (
             $1, $2, $3, $4, $5,
             $6, $7, $8, $9, $10,
             (SELECT NULLIF(current_setting('app.current_user_id', true), '')::uuid),
-            $11, $12, $13, to_tsvector('english', $14)
+            $11, $12, to_tsvector('english', $13)
         )
         ON CONFLICT (topic_id, slug) WHERE platform_id IS NULL DO UPDATE
             SET source        = excluded.source,
@@ -428,7 +307,6 @@ async def _upsert_conversation_record(
                 participants  = excluded.participants,
                 message_count = excluded.message_count,
                 updated_at    = excluded.updated_at,
-                json_path     = excluded.json_path,
                 search_vector = excluded.search_vector
         RETURNING id, (xmax != 0) AS was_update
         """,
@@ -444,7 +322,6 @@ async def _upsert_conversation_record(
         len(messages),
         datetime_cls.fromisoformat(conversation_date).replace(tzinfo=UTC),
         now,
-        json_path,
         vector_text,
     )
     if row is None:

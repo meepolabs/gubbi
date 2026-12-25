@@ -52,7 +52,7 @@
   <rect class="n-blue" x="65" y="272" width="220" height="44" rx="8" stroke-width="0.5"/>
   <text class="n-blue" x="175" y="294" text-anchor="middle" dominant-baseline="central">FTS5 full-text search</text>
   <rect class="n-blue" x="65" y="328" width="220" height="44" rx="8" stroke-width="0.5"/>
-  <text class="n-blue" x="175" y="350" text-anchor="middle" dominant-baseline="central">JSON archival files</text>
+  <text class="n-blue" x="175" y="350" text-anchor="middle" dominant-baseline="central">Encrypted transcripts</text>
 
   <!-- Memory container -->
   <rect class="c-memory" x="370" y="155" width="270" height="240" rx="16" stroke-width="0.5"/>

@@ -321,6 +321,25 @@ class TestConversationFlow:
         assert "V1 question" not in content
         assert "V1 answer" not in content
 
+    async def test_save_and_resave_leave_the_data_dir_empty(
+        self, tools: dict, tmp_journal: Path
+    ) -> None:
+        assert get_settings().data_dir == tmp_journal
+        await tools["journal_create_topic"](topic="test/data-dir", title="Data Dir")
+
+        statuses = []
+        for content in ("First version", "Second version"):
+            result = await tools["journal_save_conversation"](
+                topic="test/data-dir",
+                title="Same Chat",
+                messages=[{"role": "user", "content": content}],
+                summary="Data dir check.",
+            )
+            statuses.append(result["status"])
+
+        assert statuses == ["saved", "updated"]
+        assert list(tmp_journal.rglob("*")) == []
+
     async def test_list_truncates_long_summary(self, tools: dict) -> None:
         """journal_list_conversations truncates summaries exceeding LIST_SUMMARY_PREVIEW_CHARS."""
         long_summary = "Long summary. " * 100  # ~1500 chars, well over LIST_SUMMARY_PREVIEW_CHARS

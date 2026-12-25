@@ -13,7 +13,7 @@
 # full self-host / multi-tenant hosted).
 #
 # Local bind mounts under ./data/ -- data survives `docker compose down -v`:
-#   ./data/journal/   -- conversations_json/, knowledge/, oauth.db
+#   ./data/journal/   -- knowledge/, oauth.db
 #   ./data/postgres/  -- PostgreSQL WAL and data files
 #   ./data/redis/     -- Redis AOF journal (RDB snapshots disabled)
 #   ./data/onnx/      -- cached ONNX model (avoid re-download on recreate)

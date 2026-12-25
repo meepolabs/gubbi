@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -137,7 +136,6 @@ async def test_conversation_title_summary_are_encrypted(
     app_pool: asyncpg.Pool,
     admin_pool: asyncpg.Pool,
     cipher: ContentCipher,
-    tmp_journal: Path,
 ) -> None:
     user_id = await _insert_user(admin_pool, "enc-correct-conv@test.local")
     title = "Therapy session 2026-04-15"
@@ -148,7 +146,6 @@ async def test_conversation_title_summary_are_encrypted(
         save_result = await conv_repo.save_conversation(
             conn,
             cipher,
-            conversations_json_dir=tmp_journal / "conversations_json",
             topic="enc/conversations",
             title=title,
             messages=[
@@ -227,7 +224,6 @@ async def test_journal_search_returns_full_content_for_fts_and_semantic(
         search_result = await conv_repo.save_conversation(
             conn,
             cipher,
-            conversations_json_dir=get_settings().conversations_json_dir,
             topic="enc/search",
             title="Therapy session orchid",
             messages=[Message(role="user", content="Need coping plan", timestamp=None)],

@@ -737,11 +737,6 @@ class Settings(BaseSettings):
         return self.app_env in ("staging", "production")
 
     @property
-    def conversations_json_dir(self) -> Path:
-        """Filesystem location of archived conversation JSON blobs."""
-        return self.data_dir / "conversations_json"
-
-    @property
     def oauth_db_path(self) -> Path:
         """SQLite file backing the self-host OAuth server (Mode 2)."""
         return self.data_dir / "oauth.db"

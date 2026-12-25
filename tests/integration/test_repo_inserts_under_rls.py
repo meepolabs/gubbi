@@ -5,7 +5,6 @@ the caller passing user_id explicitly.
 
 from __future__ import annotations
 
-from pathlib import Path
 from uuid import UUID
 
 import asyncpg
@@ -68,7 +67,6 @@ async def test_conversation_insert_under_scoped_conn_binds_user_id(
     app_pool: asyncpg.Pool,
     admin_pool: asyncpg.Pool,
     cipher: ContentCipher,
-    tmp_path: Path,
     tenant_a: UUID,
 ) -> None:
     """save_conversation via user_scoped_connection -> INSERTs on conversations,
@@ -91,7 +89,6 @@ async def test_conversation_insert_under_scoped_conn_binds_user_id(
         save_result = await conv_repo.save_conversation(
             conn,
             cipher,
-            conversations_json_dir=tmp_path,
             topic="scoped-conv-test",
             title="Scoped conversation",
             messages=messages,

@@ -189,7 +189,7 @@ Save a full chat transcript. Idempotent -- re-saving the same topic + title over
 
 **Returns:** `status` (`"saved"` or `"updated"`), `conversation_id`, `summary`, `topic`, `title`. May include a `note` field describing dropped tags or empty messages.
 
-**Behavior:** The JSON archive is written first to `conversations_json/{uuid}.json`, then a single transaction encrypts and upserts the conversation row, inserts encrypted messages, and upserts a linked entry tagged `['conversation']`. The linked entry is auto-embedded after commit so the saved conversation surfaces in semantic search and the timeline.
+**Behavior:** A single transaction upserts the conversation row with its title and summary encrypted, replaces its encrypted messages, and upserts a linked entry tagged `['conversation']`. The linked entry is auto-embedded after commit so the saved conversation surfaces in semantic search and the timeline.
 
 ---
 

@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -123,13 +122,11 @@ async def _insert_user(admin_pool: asyncpg.Pool, email: str) -> UUID:
 
 
 @pytest_asyncio.fixture(scope="session")
-async def rls_tools(app_pool: asyncpg.Pool, tmp_path_factory: Any) -> dict:
+async def rls_tools(app_pool: asyncpg.Pool) -> dict:
     """MCP tools registered against the RLS-enforced app_pool.
 
-    Session-scoped to match app_pool.  tmp_path_factory is the correct
-    session-compatible alternative to tmp_path for session fixtures.
+    Session-scoped to match app_pool.
     """
-    tmp_dir: Path = tmp_path_factory.mktemp("rls_tool_tests")
     # rls_tools is session-scoped, so it is constructed before the
     # function-scoped autouse ``_set_env`` populates JOURNAL_DB_APP_URL.
     # DbConfig.app_url is a required field bound to the JOURNAL_DB_APP_URL
@@ -151,7 +148,6 @@ async def rls_tools(app_pool: asyncpg.Pool, tmp_path_factory: Any) -> dict:
         logger=structlog.get_logger("test"),
         cipher=_cipher,
     )
-    (tmp_dir / "conversations_json").mkdir(exist_ok=True)
 
     mcp = FastMCP("test-gubbi-isolation")
     register_tools(mcp, app_ctx)

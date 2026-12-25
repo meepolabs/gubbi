@@ -52,7 +52,7 @@ One repo on the server:
 ~/gubbi/           # This repo -- server code, docker-compose.yml, Dockerfile, data/
     +-- data/           # Bind-mounted persistent data (see below)
         +-- postgres/   #   PostgreSQL WAL + tablespaces  -> /var/lib/postgresql/data
-        +-- journal/    #   oauth.db, conversations_json/  -> /app/journal
+        +-- journal/    #   oauth.db  -> /app/journal
         +-- onnx/       #   Cached ONNX embedding model  -> /home/appuser/.cache/gubbi
 ```
 
@@ -369,16 +369,27 @@ PostgreSQL journal database.
 
 ## Backup strategy
 
-Two things to back up:
+All journal content, conversation transcripts included, lives in PostgreSQL. Run `pg_dump -Fc` to an external host or object store on a cron:
 
-1. **PostgreSQL dumps.** `pg_dump -Fc` to an external host or object store on a cron.
-   ```bash
-   docker compose exec -T postgres pg_dump -U journal -Fc journal \
-       > backups/journal_$(date +%Y%m%d).dump
-   ```
-2. **Conversation JSON archives.** `data/journal/conversations_json/` -- rsync or S3 sync. These are the rebuildable source for `conversations` and `messages` tables.
+```bash
+docker compose exec -T postgres pg_dump -U journal -Fc journal \
+    > backups/journal_$(date +%Y%m%d).dump
+```
+
+Keep a separate copy of every `JOURNAL_ENCRYPTION_MASTER_KEY_V*` value: encrypted content in a dump cannot be read without the key that wrote it.
 
 The ONNX model cache (`data/onnx/`) is not worth backing up -- it's re-downloaded automatically on boot if missing.
+
+### Leftover conversation files from earlier versions
+
+Conversations are stored encrypted in the database. Earlier versions also wrote a JSON copy of each saved conversation to `data/journal/conversations_json/` (outside Docker: `conversations_json/` under `JOURNAL_DATA_DIR`). The server does not use these copies and no longer creates them. After upgrading, look at what is there and delete the directory from the repo root:
+
+```bash
+ls data/journal/conversations_json
+rm -r data/journal/conversations_json
+```
+
+If your backup job synced that directory elsewhere, remove it from the job and delete those copies too.
 
 ## Observability (OpenTelemetry)
 

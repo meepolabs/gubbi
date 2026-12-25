@@ -61,8 +61,7 @@ TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", _DEFAULT_TEST_DB)
 
 @pytest.fixture
 def tmp_journal(tmp_path: Path) -> Path:
-    """Create a temporary journal directory structure."""
-    (tmp_path / "conversations_json").mkdir()
+    """Return an empty directory that ``JOURNAL_DATA_DIR`` points at."""
     return tmp_path
 
 

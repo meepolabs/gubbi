@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import importlib
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -37,6 +38,7 @@ from gubbi.app_state import (
     require_auth_strategies,
     require_redis_client,
 )
+from gubbi.config import get_settings
 
 _MINIMAL_ENV_KEEP: frozenset[str] = frozenset(
     {
@@ -675,3 +677,31 @@ async def test_lifespan_raises_when_api_key_and_trust_gateway_both_set(
     get_settings.cache_clear()
 
     get_settings.cache_clear()
+
+
+# ---------------------------------------------------------------------------
+# Data directory: created at startup, and nothing else inside it.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+async def test_startup_creates_a_missing_data_dir_and_leaves_it_empty(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """SQLite opens ``oauth.db`` in this directory and does not create parents."""
+    _drop_optional_env(monkeypatch)
+    data_dir = tmp_path / "fresh" / "journal"
+    monkeypatch.setenv("JOURNAL_DATA_DIR", str(data_dir))
+    get_settings.cache_clear()
+    monkeypatch.setattr("gubbi.main.init_pool", AsyncMock())
+    monkeypatch.setattr("gubbi.main.scaffold_operator", AsyncMock())
+    monkeypatch.setattr("gubbi.main.EmbeddingService", MagicMock())
+    monkeypatch.setattr("gubbi.main._resolve_operator_user_id", AsyncMock(return_value=None))
+    monkeypatch.setattr("gubbi.main._build_content_cipher", AsyncMock())
+    monkeypatch.setattr("gubbi.main.create_mcp_server", MagicMock())
+    logger = MagicMock(info=AsyncMock(), warning=AsyncMock())
+
+    await gubbi.main._build_app_ctx(get_settings(), logger)
+
+    assert data_dir.is_dir()
+    assert list(data_dir.iterdir()) == []

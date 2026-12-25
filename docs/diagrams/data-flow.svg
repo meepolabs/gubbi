@@ -87,8 +87,8 @@
   <text class="n-gray sub" x="95" y="438" text-anchor="middle" dominant-baseline="central">≤1000 msgs</text>
   <line x1="150" y1="428" x2="175" y2="428" class="arrow" stroke-width="1.5" marker-end="url(#arrow)"/>
   <rect class="n-amber" x="177" y="400" width="125" height="56" rx="8" stroke-width="0.5"/>
-  <text class="n-amber" x="240" y="418" text-anchor="middle" dominant-baseline="central">Archive JSON</text>
-  <text class="n-amber sub" x="240" y="438" text-anchor="middle" dominant-baseline="central">{id}.json file</text>
+  <text class="n-amber" x="240" y="418" text-anchor="middle" dominant-baseline="central">Encrypt</text>
+  <text class="n-amber sub" x="240" y="438" text-anchor="middle" dominant-baseline="central">AES-256-GCM</text>
   <line x1="302" y1="428" x2="325" y2="428" class="arrow" stroke-width="1.5" marker-end="url(#arrow)"/>
   <rect class="n-blue" x="327" y="400" width="135" height="56" rx="8" stroke-width="0.5"/>
   <text class="n-blue" x="395" y="418" text-anchor="middle" dominant-baseline="central">Insert DB</text>

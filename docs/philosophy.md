@@ -6,7 +6,7 @@ If you use LLMs as a daily companion for life decisions, project planning, hobbi
 
 Some LLMs offer built-in memory, but it's a black box: you don't control what's remembered, can't browse it, can't port it, and can't use it across different providers. Your context is locked inside one vendor's product.
 
-gubbi is the escape hatch. It gives any MCP-compatible LLM persistent, structured memory that you own -- stored in a PostgreSQL database on your own server, with conversation transcripts archived as JSON files, and portable to any future client that supports MCP.
+gubbi is the escape hatch. It gives any MCP-compatible LLM persistent, structured memory that you own -- stored in a PostgreSQL database on your own server, conversation transcripts included, and portable to any future client that supports MCP.
 
 ## Journal is a ledger, not a brain
 
@@ -16,7 +16,7 @@ This is a deliberate constraint. A ledger has three properties that matter:
 
 1. **Complete history.** Nothing is lost. You can always go back and see exactly what you decided and why.
 2. **Chronological structure.** Entries are dated. Time is the natural index for a human life -- you remember things by when they happened.
-3. **Durable and portable.** All data lives in PostgreSQL on infrastructure you control. Conversation transcripts are archived as JSON files alongside the database. Every entry is a row in a standard SQL schema -- export is a single `pg_dump` away. No external service, no vendor lock-in.
+3. **Durable and portable.** All data lives in PostgreSQL on infrastructure you control. Conversation transcripts are stored there too, encrypted. Every entry is a row in a standard SQL schema -- export is a single `pg_dump` away. No external service, no vendor lock-in.
 
 If the journal were a "brain" that consolidated and compressed, you'd lose the timeline, the nuance, and the ability to see how your thinking evolved. A brain is lossy. A ledger is not.
 
@@ -36,7 +36,7 @@ The journal answers both **"what happened?"** and **"what is true now?"** from t
 
 ![Journal vs Memory](diagrams/journal-vs-memory.svg)
 
-Distilled facts are just entries. Conversations are just entries with a linked JSON archive. The LLM doesn't orchestrate between systems -- it just picks the right tool.
+Distilled facts are just entries. Conversations are just entries with a linked transcript. The LLM doesn't orchestrate between systems -- it just picks the right tool.
 
 ## Why not RAG?
 

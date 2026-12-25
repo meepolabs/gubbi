@@ -56,9 +56,9 @@
   <!-- Tier 3: Cold -->
   <rect class="tier-cold" x="40" y="260" width="600" height="100" rx="12" stroke-width="0.5"/>
   <text class="tier-cold" x="60" y="288" dominant-baseline="central">Tier 3 — Cold data</text>
-  <text class="tier-cold sub" x="60" y="311" dominant-baseline="central">Conversation JSON · ~5k–100k tokens · Full chat transcripts</text>
-  <text class="tier-cold sub" x="60" y="333" dominant-baseline="central">conversations_json/{id}.json + messages table · Archival / S3 backup</text>
-  <text class="label" x="580" y="288" text-anchor="end" dominant-baseline="central">separate files</text>
+  <text class="tier-cold sub" x="60" y="311" dominant-baseline="central">Conversation messages · ~5k–100k tokens · Full chat transcripts</text>
+  <text class="tier-cold sub" x="60" y="333" dominant-baseline="central">messages.content (encrypted) · Loaded via journal_read_conversation</text>
+  <text class="label" x="580" y="288" text-anchor="end" dominant-baseline="central">messages table</text>
 
   <text class="label" x="340" y="385" text-anchor="middle">Token budget increases ↓ · Access frequency decreases ↓</text>
 </svg>

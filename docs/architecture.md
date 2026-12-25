@@ -16,7 +16,7 @@ The journal stores data in three tiers, each serving a different purpose:
 
 **Tier 2 -- Warm data** (entry.reasoning, ~200-500 tokens). Reasoning and background context, loaded on-demand when reading a specific topic via `journal_read_topic`. Stored encrypted in the `entries` table alongside content.
 
-**Tier 3 -- Cold data** (conversation JSON, 5k-100k tokens). Full chat transcripts archived as `conversations_json/{uuid}.json` files alongside the database. Messages are also stored (encrypted) in the `messages` table for in-database access. The JSON archives are the rebuildable source -- designed for off-host backup (e.g. object storage). The JSON files themselves are plaintext on the bind-mounted volume; filesystem-level encryption of that volume is the operator's concern.
+**Tier 3 -- Cold data** (conversation messages, 5k-100k tokens). Full chat transcripts, loaded on-demand via `journal_read_conversation`. Stored encrypted in the `messages` table, one row per message.
 
 ## Storage architecture
 
@@ -34,7 +34,7 @@ topics           -- id, path UNIQUE, title, description,
 conversations    -- id, topic_id, slug, source,
                  --  title_encrypted BYTEA, title_nonce BYTEA CHECK(=12),
                  --  summary_encrypted BYTEA, summary_nonce BYTEA CHECK(=12),
-                 --  tags TEXT[], participants TEXT[], message_count, json_path,
+                 --  tags TEXT[], participants TEXT[], message_count,
                  --  user_id, created_at, updated_at,
                  --  search_vector tsvector,                       -- regular column, app-populated
                  --  UNIQUE (topic_id, slug)
@@ -98,39 +98,6 @@ Inside each request, the tool layer opens a connection via `gubbi_common.db.user
 
 `audit_log` is an append-only table written via `gubbi.audit.record_audit(conn, actor_type, actor_id, action, ...)`. A DB-level trigger blocks UPDATE and DELETE on the table -- compensating entries are the only correction path. Used today for user provisioning + email-collision events; broader call-site coverage lands per feature.
 
-### Archival storage: JSON files
-
-JSON files exist as **readable archival copies** inside `conversations_json/{uuid}.json`. Every saved conversation writes a UUID-named JSON file **before** the database transaction. Failure modes are clean: a failed file write never opens a transaction, and a failed transaction leaves a harmless orphan UUID file that nothing references.
-
-```json
-{
-  "meta": {
-    "type": "conversation",
-    "source": "claude",
-    "title": "Half Marathon Training Plan",
-    "topic": "hobbies/running",
-    "tags": ["running", "training"],
-    "created": "2026-02-10",
-    "summary": "Designed a 12-week half marathon training plan...",
-    "message_count": 12
-  },
-  "messages": [
-    {
-      "role": "user",
-      "content": "I want to train for a half marathon in April. Can you help me plan?",
-      "timestamp": "2026-02-10T14:30:00Z"
-    },
-    {
-      "role": "assistant",
-      "content": "Let's build a 12-week plan based on your current fitness level...",
-      "timestamp": "2026-02-10T14:30:15Z"
-    }
-  ]
-}
-```
-
-Saving a conversation is idempotent -- re-saving the same `(topic, slug)` updates the existing row in place via `ON CONFLICT DO UPDATE`.
-
 ## Data flow
 
 ![Data flow](diagrams/data-flow.svg)
@@ -157,7 +124,9 @@ The query embedding is generated via `asyncio.to_thread(embedding_service.encode
 
 ### Conversation save path (journal_save_conversation)
 
-Message count validated (max 1000) -> conversation JSON archived to `conversations_json/{uuid}.json` **first** (writes a fresh UUID file) -> a single user-scoped DB transaction runs the `ON CONFLICT DO UPDATE` upsert (encrypted title + summary), deletes + re-inserts encrypted messages if message count changed, and upserts a linked entry tagged `['conversation']` so the saved conversation shows up in `journal_read_topic` and the timeline. Failure modes are clean: if the file write fails, no transaction runs; if the transaction fails, the orphan UUID file is harmless.
+Message count validated (max 1000) -> a single user-scoped DB transaction runs the `ON CONFLICT DO UPDATE` upsert (encrypted title + summary), deletes + re-inserts the encrypted messages, and upserts a linked entry tagged `['conversation']` so the saved conversation shows up in `journal_read_topic` and the timeline. If any step fails, the whole save rolls back.
+
+Saving a conversation is idempotent -- re-saving the same `(topic, slug)` updates the existing row in place.
 
 ### Briefing path (journal_briefing)
 

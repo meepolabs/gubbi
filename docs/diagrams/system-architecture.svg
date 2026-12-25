@@ -79,9 +79,9 @@
   <text class="bg-db sub" x="180" y="344" text-anchor="middle" dominant-baseline="central">messages (canonical)</text>
 
   <rect class="bg-archive" x="330" y="285" width="240" height="80" rx="8" stroke-width="0.5"/>
-  <text class="bg-archive" x="450" y="308" text-anchor="middle" dominant-baseline="central">Archival files</text>
-  <text class="bg-archive sub" x="450" y="328" text-anchor="middle" dominant-baseline="central">conversations_json/{id}.json</text>
-  <text class="bg-archive sub" x="450" y="344" text-anchor="middle" dominant-baseline="central">Rebuildable → S3 backup</text>
+  <text class="bg-archive" x="450" y="308" text-anchor="middle" dominant-baseline="central">OAuth state</text>
+  <text class="bg-archive sub" x="450" y="328" text-anchor="middle" dominant-baseline="central">oauth.db (SQLite)</text>
+  <text class="bg-archive sub" x="450" y="344" text-anchor="middle" dominant-baseline="central">clients, codes, tokens</text>
 
   <line x1="120" y1="365" x2="120" y2="400" class="arrow" stroke-width="1.5" marker-end="url(#arrow)"/>
   <line x1="240" y1="365" x2="240" y2="400" class="arrow" stroke-width="1.5" marker-end="url(#arrow)"/>

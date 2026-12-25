@@ -9,12 +9,10 @@ first through the admin pool and the second through the RLS-enforced app pool.
 from __future__ import annotations
 
 import asyncio
-import json
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
 from uuid import UUID
 
 import asyncpg
@@ -500,9 +498,8 @@ async def _plant_synced_thread(
             INSERT INTO conversations
                 (topic_id, user_id, slug, title_encrypted, title_nonce,
                  summary_encrypted, summary_nonce, platform, platform_id, message_count,
-                 created_at, json_path)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, 'claude', 'synced-thread', 1, $8,
-                    'conversations_json/synced.json')
+                 created_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, 'claude', 'synced-thread', 1, $8)
             RETURNING id
             """,
             topic_id,
@@ -532,14 +529,12 @@ async def _mcp_save(
     app_pool: asyncpg.Pool,
     user_id: UUID,
     cipher: ContentCipher,
-    json_dir: Path,
     contents: list[str],
 ) -> conv_repo.SaveConversationResult:
     async with user_scoped_connection(app_pool, user_id=user_id) as conn:
         return await conv_repo.save_conversation(
             conn,
             cipher,
-            conversations_json_dir=json_dir,
             topic=_MCP_TOPIC,
             title=_MCP_TITLE,
             messages=[Message(role="user", content=c, timestamp=None) for c in contents],
@@ -570,13 +565,12 @@ async def test_a_second_mcp_save_of_a_title_updates_the_same_row(
     app_pool: asyncpg.Pool,
     admin_pool: asyncpg.Pool,
     cipher: ContentCipher,
-    tmp_path: Path,
     tenant_a: UUID,
 ) -> None:
     await _create_mcp_topic(app_pool, tenant_a)
 
-    first = await _mcp_save(app_pool, tenant_a, cipher, tmp_path, ["one", "two"])
-    second = await _mcp_save(app_pool, tenant_a, cipher, tmp_path, ["three"])
+    first = await _mcp_save(app_pool, tenant_a, cipher, ["one", "two"])
+    second = await _mcp_save(app_pool, tenant_a, cipher, ["three"])
 
     async with admin_pool.acquire() as conn:
         rows = await conn.fetch(
@@ -594,40 +588,17 @@ async def test_an_mcp_save_never_overwrites_a_synced_thread_with_its_title(
     app_pool: asyncpg.Pool,
     admin_pool: asyncpg.Pool,
     cipher: ContentCipher,
-    tmp_path: Path,
     tenant_a: UUID,
 ) -> None:
     await _create_mcp_topic(app_pool, tenant_a)
     synced_id = await _plant_synced_thread(admin_pool, tenant_a, cipher)
 
-    result = await _mcp_save(app_pool, tenant_a, cipher, tmp_path, ["mcp message"])
+    result = await _mcp_save(app_pool, tenant_a, cipher, ["mcp message"])
 
     assert result.is_update is False
-    assert result.superseded_json_path is None
     assert result.conversation_id != synced_id
     assert await _message_texts(admin_pool, cipher, synced_id) == ["synced message"]
     assert await _message_texts(admin_pool, cipher, result.conversation_id) == ["mcp message"]
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_an_mcp_save_takes_its_created_date_from_its_own_row_not_a_synced_one(
-    app_pool: asyncpg.Pool,
-    admin_pool: asyncpg.Pool,
-    cipher: ContentCipher,
-    tmp_path: Path,
-    tenant_a: UUID,
-) -> None:
-    await _create_mcp_topic(app_pool, tenant_a)
-    await _plant_synced_thread(admin_pool, tenant_a, cipher)
-
-    result = await _mcp_save(app_pool, tenant_a, cipher, tmp_path, ["mcp message"])
-
-    async with admin_pool.acquire() as conn:
-        json_path = await conn.fetchval(
-            "SELECT json_path FROM conversations WHERE id = $1", result.conversation_id
-        )
-    archive = json.loads((tmp_path / Path(str(json_path)).name).read_text(encoding="utf-8"))
-    assert archive["meta"]["created"] == "2026-10-17"
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -635,7 +606,6 @@ async def test_reading_by_title_ignores_synced_threads(
     app_pool: asyncpg.Pool,
     admin_pool: asyncpg.Pool,
     cipher: ContentCipher,
-    tmp_path: Path,
     tenant_a: UUID,
 ) -> None:
     await _create_mcp_topic(app_pool, tenant_a)
@@ -645,7 +615,7 @@ async def test_reading_by_title_ignores_synced_threads(
         with pytest.raises(ConversationNotFoundError):
             await conv_repo.get_conversation(conn, cipher, _MCP_TOPIC, _MCP_TITLE)
 
-    await _mcp_save(app_pool, tenant_a, cipher, tmp_path, ["mcp message"])
+    await _mcp_save(app_pool, tenant_a, cipher, ["mcp message"])
 
     async with user_scoped_connection(app_pool, user_id=tenant_a) as conn:
         _meta, messages = await conv_repo.get_conversation(conn, cipher, _MCP_TOPIC, _MCP_TITLE)

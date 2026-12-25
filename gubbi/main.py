@@ -258,7 +258,7 @@ async def _build_app_ctx(
     embedding_service = EmbeddingService()
     await logger.info("EmbeddingService ready")
 
-    settings.conversations_json_dir.mkdir(parents=True, exist_ok=True)
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
 
     if admin_pool is None and settings.auth.operator_email:
         await logger.warning(

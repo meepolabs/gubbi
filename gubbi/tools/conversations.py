@@ -151,7 +151,6 @@ async def _journal_save_conversation(
             save_result = await conv_repo.save_conversation(
                 conn,
                 cipher,
-                conversations_json_dir=app_ctx.settings.conversations_json_dir,
                 topic=topic,
                 title=title,
                 messages=parsed_messages,
@@ -162,11 +161,6 @@ async def _journal_save_conversation(
             )
     except TopicNotFoundError:
         return not_found("Topic", topic)
-
-    if save_result.superseded_json_path is not None:
-        conv_repo.delete_superseded_json_archive(
-            app_ctx.settings.conversations_json_dir, save_result.superseded_json_path
-        )
 
     conv_id = save_result.conversation_id
     saved_summary = save_result.summary
