@@ -1,13 +1,14 @@
 """Schema, data and constraint contract for the conversation-kind revision.
 
 The round trip runs on a throwaway database on the working cluster, so a
-downgrade never disturbs the shared ``journal_test``. The constraint cases run
-on the shared RLS database through the admin pool.
+downgrade never disturbs the shared ``journal_test``; so do the lock cases. The
+constraint cases run on the shared RLS database through the admin pool.
 """
 
 from __future__ import annotations
 
 import asyncio
+import subprocess
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ import pytest_asyncio
 from tests.fixtures.db_invariants import VerifierRun, tags_mentioning, verifier_run
 from tests.integration.test_extraction_queue_columns_migration import (
     _alembic_off_the_loop,
+    _run_alembic,
     _scratch_database,
 )
 
@@ -33,6 +35,10 @@ _KIND_CONSTRAINT = "conversations_kind_check"
 _KIND_DEFINITION = "CHECK (((kind IS NULL) OR ((kind = 'page'::text) AND (platform_id IS NULL))))"
 _TITLE_INDEX = "conversations_topic_id_slug_mcp_key"
 _NULLABLE_TEXT = ("text", "YES", None)
+
+# Only bounds a migration that waits for the lock forever; one that gives up
+# finishes long before this.
+_BLOCKED_MIGRATION_LIMIT_S = 60
 
 
 @dataclass(frozen=True)
@@ -215,6 +221,57 @@ def test_the_invariant_script_reports_nothing_new_after_the_upgrade(
     assert _KIND_CONSTRAINT in round_trip.after_second_upgrade.constraints
     assert round_trip.verifier_after.tags == round_trip.verifier_before.tags
     assert not tags_mentioning(round_trip.verifier_after.tags, "conversations")
+
+
+async def _recorded_revision(conn: asyncpg.Connection) -> str:
+    return str(await conn.fetchval("SELECT version_num FROM alembic_version"))
+
+
+async def _migrate_while_table_is_in_use(
+    dsn: str, command: str, target: str
+) -> subprocess.CompletedProcess[str]:
+    """Run alembic while an open transaction holds the lock a plain read takes."""
+    reader = await asyncpg.connect(dsn, timeout=5)
+    try:
+        async with reader.transaction():
+            await reader.execute("LOCK TABLE conversations IN ACCESS SHARE MODE")
+            migration = asyncio.create_task(asyncio.to_thread(_run_alembic, dsn, command, target))
+            await asyncio.wait({migration}, timeout=_BLOCKED_MIGRATION_LIMIT_S)
+        return await migration
+    finally:
+        await reader.close()
+
+
+@pytest.mark.parametrize(
+    ("command", "start", "target"),
+    [
+        pytest.param("upgrade", _PREVIOUS_REVISION, _REVISION, id="upgrade"),
+        pytest.param("downgrade", _REVISION, _PREVIOUS_REVISION, id="downgrade"),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_migration_blocked_by_an_open_transaction_fails_cleanly_and_can_be_rerun(
+    command: str, start: str, target: str
+) -> None:
+    async with _scratch_database() as dsn:
+        await _alembic_off_the_loop(dsn, "upgrade", start)
+        conn = await asyncpg.connect(dsn, timeout=5)
+        try:
+            before = await _snapshot(conn)
+
+            blocked = await _migrate_while_table_is_in_use(dsn, command, target)
+
+            assert blocked.returncode != 0, "the migration waited for the lock"
+            assert "canceling statement due to lock timeout" in blocked.stderr
+            assert await _recorded_revision(conn) == start
+            assert await _snapshot(conn) == before
+
+            await _alembic_off_the_loop(dsn, command, target)
+
+            assert await _recorded_revision(conn) == target
+            assert await _snapshot(conn) != before
+        finally:
+            await conn.close()
 
 
 @pytest.mark.parametrize(

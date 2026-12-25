@@ -14,8 +14,24 @@ Locks: both ALTER TABLE statements take ACCESS EXCLUSIVE on ``conversations``,
 which blocks every read and write of the table until the migration commits.
 Neither rewrites the table. The added CHECK is validated by one scan of the
 table, and that scan is the only step whose time grows with the row count.
-There is no lock timeout: the migration waits for transactions already using
-the table, and later queries on the table queue behind it.
+
+Lock timeout: both directions wait at most 5 seconds for a lock, because while
+the migration waits for a transaction already using the table, every later
+query on the table queues behind it. The setting is ``SET LOCAL`` and is
+deliberately not reset, so it also covers Alembic's version-row update, and it
+ends with the transaction. Alembic runs all pending revisions in one
+transaction here, so it also applies to any revision run after this one in the
+same command, and a failure rolls back every revision of that command. There
+is no statement timeout: the scan ends by itself, and a rerun after a
+cancelled scan would have to repeat all of it.
+
+When the lock timeout fires, the log shows "canceling statement due to lock
+timeout", the migration rolls back, and the database stays at the revision it
+had before the command. The new container exits before its server starts. A
+previous version that is still running keeps serving: its queries on the table
+wait until the migration gives up, then proceed. A container restart policy
+reruns the migration by itself; without one, rerun the deploy. If it keeps
+failing, end the transaction that holds the table first.
 
 Deploy order: this revision must not run before a version that no longer names
 ``json_path`` is ready to take over. The previous version keeps working against
@@ -43,6 +59,8 @@ down_revision = "0007_continued_threads"
 branch_labels = None
 depends_on = None
 
+_SET_LOCK_TIMEOUT = "SET LOCAL lock_timeout = '5s'"
+
 _ADD_KIND = (
     "ALTER TABLE public.conversations "
     "ADD COLUMN kind text, "
@@ -61,11 +79,13 @@ _ADD_JSON_PATH = "ALTER TABLE public.conversations ADD COLUMN json_path text"
 
 def upgrade() -> None:
     """Add the constrained kind column and drop the unused path column."""
+    op.execute(_SET_LOCK_TIMEOUT)
     op.execute(_ADD_KIND)
     op.execute(_DROP_JSON_PATH)
 
 
 def downgrade() -> None:
     """Restore an empty path column and drop the kind column with its constraint."""
+    op.execute(_SET_LOCK_TIMEOUT)
     op.execute(_ADD_JSON_PATH)
     op.execute(_DROP_KIND)
