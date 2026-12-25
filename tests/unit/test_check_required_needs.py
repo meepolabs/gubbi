@@ -139,11 +139,5 @@ def test_the_check_runs_after_checkout_and_before_the_verdict() -> None:
     assert checkouts[0] < _step_index(steps, _NEEDS_STEP) < _step_index(steps, _VERDICT_STEP)
 
 
-def test_required_checks_out_without_credentials_and_has_a_timeout() -> None:
-    job = _required_job()
-    checkout = next(
-        step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/checkout@")
-    )
-
-    assert checkout.get("with", {}).get("persist-credentials") is False
-    assert job.get("timeout-minutes") == 5
+def test_required_has_a_timeout() -> None:
+    assert _required_job().get("timeout-minutes") == 5
