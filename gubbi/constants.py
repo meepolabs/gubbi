@@ -73,6 +73,16 @@ MAX_ENTRY_CONTENT_CHARS: Final = 1_000
 # context and is only loaded on full read.
 MAX_ENTRY_REASONING_CHARS: Final = 5_000
 
+# -- Title limits ---------------------------------------------------------------
+
+# Longest topic or conversation title.
+MAX_TITLE_CHARS: Final = 100
+
+# -- Tag limits -----------------------------------------------------------------
+
+# Most tags one request may carry, whether to store or to filter by.
+MAX_TAGS: Final = 50
+
 # -- Pagination -----------------------------------------------------------------
 
 DEFAULT_PAGE_SIZE: Final = 10  # Default repository pagination size

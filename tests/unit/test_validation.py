@@ -1,13 +1,15 @@
 """Tests for input validation, sanitization, and path traversal prevention."""
 
+import timeit
 import unicodedata
+from collections.abc import Callable, Iterator, Sequence
 
 import pytest
 from pydantic import ValidationError
 
 import gubbi.constants
 import gubbi.tools.constants
-from gubbi.constants import MAX_MSG_CHARS, MSG_TRUNCATION_MARKER
+from gubbi.constants import MAX_MSG_CHARS, MAX_TAGS, MSG_TRUNCATION_MARKER
 from gubbi.validation import (
     clean_capped_text,
     clean_tags,
@@ -15,7 +17,9 @@ from gubbi.validation import (
     sanitize_freetext,
     sanitize_label,
     slugify,
+    tag_labels,
     truncate_synced_message,
+    truncate_with_marker,
     validate_title,
     validate_topic,
 )
@@ -120,6 +124,10 @@ _JOINER_SPELLINGS = [
     pytest.param("क्\u200dष", id="hindi_half_form"),
     pytest.param("ශ්\u200dරී ලංකා", id="sinhala"),
     pytest.param("র\u200d\u09cd\u09afাম", id="bengali_ya_phalaa_after_ra"),
+    pytest.param("ক্\u200cষ", id="bengali_explicit_virama"),
+    pytest.param("ന്\u200cമ", id="malayalam_explicit_virama"),
+    pytest.param("ज\u093c्\u200dय", id="hindi_letter_with_a_dot"),
+    pytest.param("\ua800\ua806\u200d\ua807", id="syloti_nagri"),
 ]
 
 # A joiner that changes no spelling, and the text without it.
@@ -146,6 +154,13 @@ _STRAY_JOINERS = [
     pytest.param("می\u200c\u200cخواهم", "می\u200cخواهم", id="second_of_two"),
     pytest.param("می\u200c\u064f\u200cخ", "می\u200c\u064fخ", id="second_around_a_mark"),
     pytest.param("می\u200c\u200bخ", "می\u200cخ", id="only_the_removed_neighbor_goes"),
+    pytest.param("a्\u200db", "a्b", id="joiner_after_virama_between_latin_letters"),
+    pytest.param("a्\u200cष", "a्ष", id="after_virama_on_a_latin_letter"),
+    pytest.param("क्\u200db", "क्b", id="after_virama_before_a_latin_letter"),
+    pytest.param("क्\u200dক", "क्ক", id="after_virama_before_another_indic_script"),
+    pytest.param("क\u09cd\u200dष", "क\u09cdष", id="after_virama_of_another_script"),
+    pytest.param("ก\u0e3a\u200dข", "ก\u0e3aข", id="after_a_mark_that_never_joins"),
+    pytest.param("র\u200d\u09cda", "র\u09cda", id="bengali_before_a_latin_letter"),
     pytest.param("ক\u200d\u09cd\u09af", "ক\u09cd\u09af", id="bengali_not_after_ra"),
     pytest.param("র\u200d\u09afক", "র\u09afক", id="bengali_without_a_virama"),
     pytest.param("র\u200d\u09cd", "র\u09cd", id="bengali_virama_at_the_end"),
@@ -254,6 +269,13 @@ class TestTitleValidation:
             pytest.param("\u3164", id="hangul_filler"),
             pytest.param("\ufe0f", id="variation_selector"),
             pytest.param("\U000e0100", id="supplementary_variation_selector"),
+            pytest.param("\u1160", id="hangul_vowel_filler"),
+            pytest.param("\U0001107f", id="brahmi_number_joiner"),
+            pytest.param("\U00013440", id="hieroglyph_mirror_control"),
+            pytest.param("\U00013441", id="hieroglyph_full_blank"),
+            pytest.param("\U00013442", id="hieroglyph_half_blank"),
+            pytest.param("\U00016fe4", id="khitan_filler"),
+            pytest.param("\U0001bc9d", id="duployan_letter_selector"),
             pytest.param("\ud800", id="lone_surrogate"),
         ],
     )
@@ -530,6 +552,66 @@ class TestTruncateSyncedMessage:
         assert getattr(gubbi.tools.constants, name) is getattr(gubbi.constants, name)
 
 
+# A long run of flag letters, then flags that joiners tie to it.
+_JOINED_FLAGS = (
+    "Conversation saved: T\n\n" + "\U0001f1e6" * 600 + "\u200d\U0001f1e6\U0001f1e6" * 126
+)
+
+
+class TestTruncateWithMarker:
+    """Text cut to a cap between two characters as a reader sees them."""
+
+    @pytest.mark.parametrize("raw", ["", "a" * 30, "e\u0301" * 15])
+    def test_text_within_the_cap_is_unchanged(self, raw: str) -> None:
+        assert truncate_with_marker(raw, 30) == raw
+
+    def test_longer_text_fills_the_cap_and_ends_in_the_marker(self) -> None:
+        assert truncate_with_marker("a" * 31, 30) == "a" * 19 + MSG_TRUNCATION_MARKER
+
+    @pytest.mark.parametrize(
+        "character",
+        [
+            pytest.param("e\u0301", id="combining_mark"),
+            pytest.param("e\u0323\u0301", id="two_combining_marks"),
+            pytest.param("\u0939\u093f", id="hindi_vowel_sign"),
+            pytest.param("\u0915\u094d\u0937", id="hindi_conjunct"),
+            pytest.param("\u0915\u094d\u200d\u0937", id="hindi_half_form"),
+            pytest.param("\u1112\u1161\u11ab", id="korean_in_separate_letters"),
+            pytest.param("\u0e19\u0e49\u0e33", id="thai_vowel_am"),
+            pytest.param("\uff76\uff9e", id="half_width_voiced_kana"),
+            pytest.param("\u2764\ufe0f", id="emoji_with_variation_selector"),
+            pytest.param("\U0001f44d\U0001f3fd", id="emoji_with_skin_tone"),
+            pytest.param("\U0001f468\u200d\U0001f4bb", id="joined_emoji"),
+            pytest.param("1\ufe0f\u20e3", id="keycap"),
+            pytest.param("\U0001f1ef\U0001f1f5", id="flag"),
+            pytest.param("\U0001f3f4\U000e0067\U000e007f", id="flag_of_a_region"),
+        ],
+    )
+    def test_drops_a_character_the_cut_would_split(self, character: str) -> None:
+        room = 30 - len(MSG_TRUNCATION_MARKER)
+        for inside in range(1, len(character)):
+            before = "a" * (room - inside)
+            cut = truncate_with_marker(before + character + "b" * 30, 30)
+            assert cut == before + MSG_TRUNCATION_MARKER
+
+    def test_keeps_whole_flags_before_the_cut(self) -> None:
+        flags = "\U0001f1ef\U0001f1f5" * 20
+        assert truncate_with_marker(flags, 30) == flags[:18] + MSG_TRUNCATION_MARKER
+
+    def test_steps_back_over_joined_flags_to_a_whole_flag(self) -> None:
+        cut = truncate_with_marker(_JOINED_FLAGS, 1_000)
+        assert cut == _JOINED_FLAGS[: 23 + 598] + MSG_TRUNCATION_MARKER
+
+    def test_joined_flags_cost_about_as_much_as_other_joined_text(self) -> None:
+        # Both cuts step back over hundreds of characters.
+        joined = "a" + "\u200d" * (len(_JOINED_FLAGS) - 1)
+
+        def seconds(text: str) -> float:
+            return min(timeit.repeat(lambda: truncate_with_marker(text, 1_000), number=1, repeat=7))
+
+        assert seconds(_JOINED_FLAGS) < 20 * seconds(joined)
+
+
 class TestCleanCappedText:
     """Text that is rejected, never cut, when it is over its cap."""
 
@@ -584,6 +666,39 @@ class TestCleanTags:
         self, raw: list[str], expected: tuple[list[str], int]
     ) -> None:
         assert clean_tags(raw) == expected
+
+    def test_accepts_a_list_at_the_limit(self) -> None:
+        raw = [f"tag {number}" for number in range(MAX_TAGS)]
+        assert clean_tags(raw) == (raw, 0)
+
+    @pytest.mark.parametrize("clean", [clean_tags, tag_labels])
+    def test_refuses_a_longer_list_without_reading_a_tag(
+        self, clean: Callable[[Sequence[str]], object]
+    ) -> None:
+        class UnreadableTags(list[str]):
+            def __iter__(self) -> Iterator[str]:
+                raise AssertionError("a tag was read")
+
+        with pytest.raises(ValueError, match=rf"^Too many tags: max {MAX_TAGS}, got 51$"):
+            clean(UnreadableTags(["work"] * 51))
+
+    def test_labels_keep_the_place_of_a_tag_with_nothing_left(self) -> None:
+        assert tag_labels(["a!", "!!", "b"]) == ["a", "", "b"]
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            pytest.param(
+                unicodedata.normalize("NFD", "\u1f82" * 50),
+                ["\u1f82" * 50],
+                id="full_label_in_its_longest_spelling",
+            ),
+            pytest.param("!" * 196 + "work", ["work"], id="padding_inside_the_raw_limit"),
+            pytest.param("!" * 200 + "work", [], id="padding_past_the_raw_limit"),
+        ],
+    )
+    def test_reads_a_bounded_part_of_each_tag(self, raw: str, expected: list[str]) -> None:
+        assert clean_tags([raw])[0] == expected
 
 
 class TestSlugify:

@@ -8,6 +8,7 @@ CPU-bound work or calls a model.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Protocol
 
@@ -16,7 +17,13 @@ from gubbi_common.audit.actions import Action
 from gubbi_common.audit.targets import TargetKind
 
 from gubbi.audit import record_audit
-from gubbi.constants import EXTRACTION_VERSION
+from gubbi.constants import (
+    EXTRACTION_VERSION,
+    MAX_ENTRY_CONTENT_CHARS,
+    MAX_ENTRY_REASONING_CHARS,
+    MAX_TAGS,
+    MAX_TITLE_CHARS,
+)
 from gubbi.extraction.charging import SettledAttempt, settle_attempt
 from gubbi.extraction.dedupe import DedupeAction, DedupeCandidate, DedupeDecision, classify
 from gubbi.extraction.slice_run import advance_or_raise
@@ -25,8 +32,7 @@ from gubbi.storage.repositories import conversations as conv_repo
 from gubbi.storage.repositories import entries as entry_repo
 from gubbi.storage.repositories import extraction_jobs
 from gubbi.storage.repositories import topics as topic_repo
-from gubbi.tools.constants import MAX_ENTRY_CONTENT_CHARS, MAX_ENTRY_REASONING_CHARS
-from gubbi.validation import reject_tool_call_syntax, sanitize_freetext, sanitize_label
+from gubbi.validation import reject_tool_call_syntax, sanitize_freetext, sanitize_label, tag_labels
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -48,8 +54,8 @@ __all__: list[str] = [
 ]
 
 logger = structlog.get_logger(__name__)
-
-_MAX_TOPIC_TITLE_CHARS = 100
+# For functions that are not async and so cannot await ``logger``.
+_sync_logger = logging.getLogger(__name__)
 
 
 class EmbeddingStore(Protocol):
@@ -130,7 +136,7 @@ async def ensure_topic(conn: asyncpg.Connection, path: str, title: str) -> tuple
         return await topic_repo.get_id(conn, path), False
     except TopicNotFoundError:
         pass
-    safe_title = sanitize_label(title, max_len=_MAX_TOPIC_TITLE_CHARS) or _title_from_path(path)
+    safe_title = sanitize_label(title, max_len=MAX_TITLE_CHARS) or _title_from_path(path)
     try:
         async with conn.transaction():
             topic_id = await topic_repo.create(conn, path, title=safe_title)
@@ -141,7 +147,7 @@ async def ensure_topic(conn: asyncpg.Connection, path: str, title: str) -> tuple
 
 def _title_from_path(path: str) -> str:
     """``"cars/toyota-corolla"`` -> ``"Toyota corolla"``."""
-    return path.rsplit("/", 1)[-1].replace("-", " ").capitalize()[:_MAX_TOPIC_TITLE_CHARS]
+    return path.rsplit("/", 1)[-1].replace("-", " ").capitalize()[:MAX_TITLE_CHARS]
 
 
 async def persist_extraction(
@@ -217,7 +223,8 @@ def _sanitized_candidate(candidate: ExtractedCandidate) -> ExtractedCandidate | 
         reject_tool_call_syntax(why)
     except ValueError:
         return None
-    tags = tuple(dict.fromkeys(label for tag in candidate.tags if (label := sanitize_label(tag))))
+    labels = tag_labels(candidate.tags[:MAX_TAGS])
+    tags = tuple(dict.fromkeys(label for label in labels if label))
     return replace(candidate, content=content, why=why, tags=tags)
 
 
@@ -225,9 +232,12 @@ def sanitize_candidates(candidates: Sequence[ExtractedCandidate]) -> tuple[Extra
     """The candidates as they will be stored, in order, minus any that must not be stored.
 
     Text is sanitized and capped as the MCP write path stores it; a candidate
-    left empty or carrying tool-call syntax is dropped. Embed and dedupe the
+    left empty or carrying tool-call syntax is dropped. A longer tag list than
+    MAX_TAGS is cut to that many, and the cut is logged. Embed and dedupe the
     result, never the raw model output.
     """
+    if cut := sum(len(candidate.tags) > MAX_TAGS for candidate in candidates):
+        _sync_logger.warning("extraction_tags_cut candidates=%d max_tags=%d", cut, MAX_TAGS)
     return tuple(
         safe for candidate in candidates if (safe := _sanitized_candidate(candidate)) is not None
     )

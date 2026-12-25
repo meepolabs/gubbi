@@ -82,7 +82,7 @@ Add a dated entry to a topic. This is the primary write operation -- most journa
 | `topic` | string | yes | Topic path (e.g. `projects/homelab`) |
 | `content` | string | yes | Entry content in markdown, at most 1,000 characters |
 | `reasoning` | string | no | Optional reasoning/background context (stored separately from content), at most 5,000 characters |
-| `tags` | string[] | no | Inline tags (e.g. `["decision", "milestone"]`) |
+| `tags` | string[] | no | Inline tags (e.g. `["decision", "milestone"]`), at most 50. A longer list returns a validation error. |
 | `date` | string | no | Date override as `YYYY-MM-DD`. Defaults to today in the configured timezone. |
 
 **Returns:** Confirmation with topic, date, entry_id, and entry count.
@@ -118,7 +118,7 @@ Edit an existing entry by its database ID.
 | `reasoning` | string | no | -- | New reasoning/background context. Omit to keep current. |
 | `mode` | string | no | `replace` | `replace` to overwrite content, `append` to add to the end. |
 | `date` | string | no | -- | Override the entry date as `YYYY-MM-DD`. Omit to keep current. |
-| `tags` | string[] | no | -- | Replace entry tags. Omit to keep current. |
+| `tags` | string[] | no | -- | Replace entry tags, at most 50. A longer list returns a validation error. Omit to keep current. |
 
 **Returns:** Confirmation with updated entry ID and mode.
 
@@ -184,12 +184,12 @@ Save a full chat transcript. Idempotent -- re-saving the same topic + title over
 | `messages` | object[] | yes | -- | List of messages. Each must have `role` (`"user"` or `"assistant"`), `content` (string), and optional `timestamp` (string). Other roles (system, tool) are filtered out. |
 | `summary` | string | yes | -- | Concise summary of the conversation (1-3 sentences). |
 | `source` | string | no | `claude` | Origin: `claude`, `chatgpt`, `manual`, or any string |
-| `tags` | string[] | no | -- | Tags for the conversation |
+| `tags` | string[] | no | -- | Tags for the conversation, at most 50. A longer list returns a validation error. |
 | `date` | string | no | today | Conversation date (`YYYY-MM-DD`). Defaults to today in the configured timezone. |
 
 **Returns:** `status` (`"saved"` or `"updated"`), `conversation_id`, `summary`, `topic`, `title`. May include a `note` field describing dropped tags or empty messages.
 
-**Behavior:** A single transaction upserts the conversation row with its title and summary encrypted, replaces its encrypted messages, and upserts a linked entry tagged `['conversation']`. The linked entry is auto-embedded after commit so the saved conversation surfaces in semantic search and the timeline.
+**Behavior:** A single transaction upserts the conversation row with its title and summary encrypted, replaces its encrypted messages, and upserts a linked entry tagged `['conversation']`. The linked entry holds the title and the summary, cut to 1,000 characters with a `[truncated]` marker; the conversation keeps the full summary. The linked entry is auto-embedded after commit so the saved conversation surfaces in semantic search and the timeline.
 
 ---
 

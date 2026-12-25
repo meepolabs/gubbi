@@ -6,7 +6,7 @@ from collections.abc import Iterable, Sequence
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from gubbi.constants import MAX_MSG_CHARS, MSG_TRUNCATION_MARKER
+from gubbi.constants import MAX_MSG_CHARS, MAX_TAGS, MAX_TITLE_CHARS, MSG_TRUNCATION_MARKER
 
 __all__: list[str] = [
     "clean_capped_text",
@@ -18,7 +18,9 @@ __all__: list[str] = [
     "sanitize_freetext",
     "sanitize_label",
     "slugify",
+    "tag_labels",
     "truncate_synced_message",
+    "truncate_with_marker",
     "validate_date",
     "validate_title",
     "validate_topic",
@@ -93,17 +95,20 @@ def clean_capped_text(field: str, value: str, cap: int) -> str:
     return cleaned
 
 
-_MAX_TITLE_CHARS = 100
 # Bounds the per-character work and the cost of normalizing long runs of
 # combining marks; far more raw text than any title or label needs.
 _MAX_RAW_SHORT_TEXT_CHARS = 2_000
 
 _TEXT_CATEGORIES = frozenset({"Lu", "Ll", "Lt", "Lm", "Lo", "Nd", "Mn", "Mc", "Me"})
 # Code points that Unicode files as letters or marks but that render as nothing
-# (Default_Ignorable_Code_Point): fillers, joiners and variation selectors.
+# of their own. First those with the Default_Ignorable_Code_Point property:
+# fillers, joiners and variation selectors. Then, without that property: the
+# Brahmi number joiner, the hieroglyph mirror control and blanks, the Khitan
+# filler and the Duployan letter selector.
 _INVISIBLE_TEXT = re.compile(
     r"[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u3164\ufe00-\ufe0f\uffa0"
-    r"\U000e0100-\U000e01ef]"
+    r"\U000e0100-\U000e01ef"
+    r"\U0001107f\U00013440-\U00013442\U00016fe4\U0001bc9d]"
 )
 
 
@@ -150,6 +155,38 @@ _ZWJ = "\u200d"
 _JOINERS = frozenset({_ZWNJ, _ZWJ})
 _WITHOUT_JOINERS = str.maketrans("", "", _ZWNJ + _ZWJ)
 _VIRAMA_COMBINING_CLASS = 9
+# The viramas that can both show and join letters (Indic_Syllabic_Category
+# "Virama"), with the script each belongs to. A joiner after one picks between
+# the two forms; after any other vowel killer it changes nothing.
+_SCRIPT_BY_VIRAMA = {
+    "\u094d": "DEVANAGARI",
+    "\u09cd": "BENGALI",
+    "\u0a4d": "GURMUKHI",
+    "\u0acd": "GUJARATI",
+    "\u0b4d": "ORIYA",
+    "\u0bcd": "TAMIL",
+    "\u0c4d": "TELUGU",
+    "\u0ccd": "KANNADA",
+    "\u0d4d": "MALAYALAM",
+    "\u0dca": "SINHALA",
+    "\u1b44": "BALINESE",
+    "\ua806": "SYLOTI NAGRI",
+    "\ua8c4": "SAURASHTRA",
+    "\ua9c0": "JAVANESE",
+    "\U00011046": "BRAHMI",
+    "\U000110b9": "KAITHI",
+    "\U000111c0": "SHARADA",
+    "\U00011235": "KHOJKI",
+    "\U0001134d": "GRANTHA",
+    "\U00011442": "NEWA",
+    "\U000114c2": "TIRHUTA",
+    "\U000115bf": "SIDDHAM",
+    "\U0001163f": "MODI",
+    "\U000116b6": "TAKRI",
+    "\U00011839": "DOGRA",
+    "\U000119e0": "NANDINAGARI",
+    "\U00011c3f": "BHAIKSUKI",
+}
 _BENGALI_RA = "\u09b0"
 _BENGALI_VIRAMA = "\u09cd"
 _MALAYALAM_VIRAMA = "\u0d4d"
@@ -179,8 +216,8 @@ def _is_separator(char: str) -> bool:
     )
 
 
-def _is_arabic_letter(char: str) -> bool:
-    return unicodedata.name(char, "").startswith("ARABIC LETTER") if char else False
+def _is_letter_of(script: str, char: str) -> bool:
+    return char != "" and unicodedata.name(char, "").startswith(f"{script} LETTER")
 
 
 def _strip_short_text(value: str, *, punctuation: str) -> str:
@@ -208,6 +245,51 @@ def _strip_short_text(value: str, *, punctuation: str) -> str:
     return spaced.strip(" ")
 
 
+# Code points that are drawn as part of the character before them, besides the
+# combining marks: joiners, Thai and Lao vowel am, Hangul vowels and finals,
+# half-width kana voicing, emoji skin tones and emoji tags.
+_ATTACHED_TO_PREVIOUS = re.compile(
+    r"[\u200c\u200d\u0e33\u0eb3\u1160-\u11ff\ud7b0-\ud7ff\uff9e\uff9f"
+    r"\U0001f3fb-\U0001f3ff\U000e0020-\U000e007f]"
+)
+
+
+def _is_flag_letter(char: str) -> bool:
+    """Return True for a regional indicator; a flag is a pair of them."""
+    return "\U0001f1e6" <= char <= "\U0001f1ff"
+
+
+def _is_inside_character(text: str, index: int) -> bool:
+    """Return True when a cut at ``index`` parts what a reader sees as one character."""
+    before, after = text[index - 1 : index], text[index : index + 1]
+    if not before or not after:
+        return False
+    if _is_combining_mark(after) or _ATTACHED_TO_PREVIOUS.match(after) or before == _ZWJ:
+        return True
+    if unicodedata.combining(before) == _VIRAMA_COMBINING_CLASS and _is_letter(after):
+        return True
+    if not _is_flag_letter(after):
+        return False
+    run_start = index
+    while run_start > 0 and _is_flag_letter(text[run_start - 1]):
+        run_start -= 1
+    return (index - run_start) % 2 == 1
+
+
+def truncate_with_marker(text: str, cap: int) -> str:
+    """Return ``text``, cut to at most ``cap`` characters with a visible marker if longer.
+
+    The cut falls between two characters as a reader sees them, so an accent,
+    a conjunct or a joined emoji is kept whole or left out.
+    """
+    if len(text) <= cap:
+        return text
+    end = cap - len(MSG_TRUNCATION_MARKER)
+    while _is_inside_character(text, end):
+        end -= 1
+    return text[:end] + MSG_TRUNCATION_MARKER
+
+
 def _nearest_bases(chars: Iterable[str]) -> list[str]:
     """Return, per position, the last character before it that is no mark or joiner."""
     bases: list[str] = []
@@ -225,12 +307,16 @@ def _is_joiner_spelling(joiner: str, before: str, after: str, bases: tuple[str, 
     ``before`` is the character before it and ``after`` the two that follow;
     ``bases`` are the nearest characters on each side that are not marks.
     """
-    if before and unicodedata.combining(before) == _VIRAMA_COMBINING_CLASS:
-        return _is_letter(after[:1])
+    if script := _SCRIPT_BY_VIRAMA.get(before):
+        return _is_letter_of(script, bases[0]) and _is_letter_of(script, after[:1])
     if joiner == _ZWNJ:
-        return all(_is_arabic_letter(base) for base in bases)
+        return all(_is_letter_of("ARABIC", base) for base in bases)
     # Bengali ra + ya-phalaa: without the joiner the ra is drawn as a reph.
-    return before == _BENGALI_RA and after[:1] == _BENGALI_VIRAMA and _is_letter(after[1:2])
+    return (
+        before == _BENGALI_RA
+        and after[:1] == _BENGALI_VIRAMA
+        and _is_letter_of("BENGALI", after[1:2])
+    )
 
 
 def _drop_stranded_characters(text: str) -> str:
@@ -291,9 +377,29 @@ def sanitize_label(value: str, max_len: int = 50) -> str:
     return label if len(label) <= max_len else _clean_short_text(label[:max_len], punctuation="._-")
 
 
+_MAX_TAG_CHARS = 50
+# No NFC character decomposes to more than four code points, so a full-length
+# tag fits in any equivalent spelling.
+_MAX_RAW_TAG_CHARS = 4 * _MAX_TAG_CHARS
+
+
+def tag_labels(tags: Sequence[str]) -> list[str]:
+    """Return each tag as a stored tag is spelled, "" where nothing is left of it.
+
+    Raises ValueError, with a message fit for the user, when there are more
+    than MAX_TAGS tags. Only the start of a very long tag is read.
+    """
+    if len(tags) > MAX_TAGS:
+        raise ValueError(f"Too many tags: max {MAX_TAGS}, got {len(tags)}")
+    return [sanitize_label(tag[:_MAX_RAW_TAG_CHARS], max_len=_MAX_TAG_CHARS) for tag in tags]
+
+
 def clean_tags(tags: Sequence[str]) -> tuple[list[str], int]:
-    """Return the tags as they are stored, and how many were dropped as empty."""
-    cleaned = [label for tag in tags if (label := sanitize_label(tag))]
+    """Return the tags as they are stored, and how many were dropped as empty.
+
+    Raises ValueError when there are too many, as ``tag_labels`` does.
+    """
+    cleaned = [label for label in tag_labels(tags) if label]
     return cleaned, len(tags) - len(cleaned)
 
 
@@ -370,8 +476,8 @@ def validate_title(value: str) -> str:
     result is NFC, 1-100 characters, and starts with a letter or digit.
     """
     value = re.sub(r" {2,}", " ", _clean_short_text(value, punctuation="_-"))
-    if len(value) > _MAX_TITLE_CHARS:
-        value = _clean_short_text(value[:_MAX_TITLE_CHARS].rstrip(" _-"), punctuation="_-")
+    if len(value) > MAX_TITLE_CHARS:
+        value = _clean_short_text(value[:MAX_TITLE_CHARS].rstrip(" _-"), punctuation="_-")
     if not value or not _is_text_char(value[0]) or not _is_text_char(value[-1]):
         msg = (
             "Title could not be sanitized to a valid value. "

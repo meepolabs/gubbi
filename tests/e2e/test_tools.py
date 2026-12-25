@@ -16,7 +16,12 @@ from mcp.server.fastmcp import FastMCP
 from gubbi.app_context import AppContext
 from gubbi.auth_context import current_token_scopes, current_user_id
 from gubbi.config import get_settings
-from gubbi.constants import MAX_ENTRY_CONTENT_CHARS, MAX_ENTRY_REASONING_CHARS
+from gubbi.constants import (
+    MAX_ENTRY_CONTENT_CHARS,
+    MAX_ENTRY_REASONING_CHARS,
+    MAX_TITLE_CHARS,
+    MSG_TRUNCATION_MARKER,
+)
 from gubbi.crypto.cipher import ContentCipher
 from gubbi.storage.repositories import entries as entry_repo
 from gubbi.tools.constants import LIST_SUMMARY_PREVIEW_CHARS
@@ -462,6 +467,45 @@ class TestConversationFlow:
         assert len(conv["summary"]) == LIST_SUMMARY_PREVIEW_CHARS
         assert conv["summary_truncated"] is True
 
+    async def test_linked_entry_is_capped_and_the_conversation_keeps_its_summary(
+        self, tools: dict, clean_pool: asyncpg.Pool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """One capped text is stored, indexed for search and embedded, on save and re-save."""
+        embedded: list[str] = []
+
+        def encode(_self: _StubEmbeddingService, text: str) -> list[float]:
+            embedded.append(text)
+            return [0.0] * 384
+
+        monkeypatch.setattr(_StubEmbeddingService, "encode", encode)
+        await tools["journal_create_topic"](topic="test/linked", title="Linked")
+        for opening in ("apricot", "blueberry"):
+            summary = f"{opening} {'x' * MAX_ENTRY_CONTENT_CHARS} zucchini"
+
+            saved = await tools["journal_save_conversation"](
+                topic="test/linked",
+                title="Long chat",
+                messages=[{"role": "user", "content": "Hi"}],
+                summary=summary,
+            )
+
+            assert saved["summary"] == summary
+            read = await tools["journal_read_conversation"](saved["conversation_id"])
+            assert read["metadata"]["summary"] == summary
+            (entry,) = (await tools["journal_read_topic"](topic="test/linked"))["entries"]
+            start = f"Conversation saved: Long chat\n\n{opening} x"
+            assert entry["content"].startswith(start)
+            assert entry["content"].endswith("x" + MSG_TRUNCATION_MARKER)
+            assert len(entry["content"]) == MAX_ENTRY_CONTENT_CHARS
+            assert embedded[-1] == entry["content"]
+            async with clean_pool.acquire() as conn:
+                indexed = await conn.fetchval(
+                    "SELECT search_vector = to_tsvector('english', $2) FROM entries WHERE id = $1",
+                    entry["id"],
+                    entry["content"],
+                )
+            assert indexed is True
+
     async def test_list_short_summary_not_truncated(self, tools: dict) -> None:
         """Short summaries are returned as-is with summary_truncated=False."""
         await tools["journal_create_topic"](topic="test/short-summary", title="Short Summary Test")
@@ -571,6 +615,12 @@ class TestTopicManagement:
 
         listed = await tools["journal_list_topics"]()
         assert [topic["title"] for topic in listed["topics"]] == ["ガーデンの計画 2025"]
+
+    async def test_create_cuts_a_title_to_the_limit(self, tools: dict) -> None:
+        await tools["journal_create_topic"](topic="test/title", title="t" * (MAX_TITLE_CHARS + 1))
+
+        listed = await tools["journal_list_topics"]()
+        assert [topic["title"] for topic in listed["topics"]] == ["t" * MAX_TITLE_CHARS]
 
 
 class TestTimeline:

@@ -48,7 +48,7 @@ from gubbi.api.v1.web.entries_admin import router as entries_admin_router
 from gubbi.app_context import AppContext
 from gubbi.auth.strategies import TrustGatewayStrategy
 from gubbi.config import Settings
-from gubbi.constants import MAX_ENTRY_CONTENT_CHARS, MAX_ENTRY_REASONING_CHARS
+from gubbi.constants import MAX_ENTRY_CONTENT_CHARS, MAX_ENTRY_REASONING_CHARS, MAX_TAGS
 from gubbi.crypto.cipher import ContentCipher
 from gubbi.storage.embedding_service import EmbeddingService
 from gubbi.storage.repositories import entries as entries_repo
@@ -529,6 +529,27 @@ class TestWebEntriesList:
         assert await matches(" #caf\u00e9 ") == ["tagged"]
         assert await matches("\U0001f389") == []
 
+    @pytest.mark.parametrize(
+        ("count", "status", "expected"),
+        [
+            pytest.param(MAX_TAGS, 200, {"total": 0}, id="at the limit"),
+            pytest.param(
+                MAX_TAGS + 1,
+                422,
+                {"detail": f"Too many tags: max {MAX_TAGS}, got {MAX_TAGS + 1}"},
+                id="over the limit",
+            ),
+        ],
+    )
+    async def test_tag_filter_takes_a_limited_number_of_tags(
+        self, client_a: AsyncClient, user_a: UUID, count: int, status: int, expected: dict[str, Any]
+    ) -> None:
+        """A longer list of filter tags is refused with the limit in the message."""
+        resp = await client_a.get(ENTRIES_ENDPOINT, params={"tags": ["t"] * count}, headers=_HDR_A)
+
+        assert resp.status_code == status, resp.text
+        assert expected.items() <= resp.json().items()
+
     async def test_date_range_filter(
         self, client_a: AsyncClient, app_pool: asyncpg.Pool, admin_pool: asyncpg.Pool, user_a: UUID
     ) -> None:
@@ -715,6 +736,11 @@ class TestWebEntriesUpdate:
                 _TOOL_CALL_DETAIL,
                 id="tool-call syntax in reasoning",
             ),
+            pytest.param(
+                {"tags": ["t"] * (MAX_TAGS + 1)},
+                f"Too many tags: max {MAX_TAGS}, got {MAX_TAGS + 1}",
+                id="more tags than the limit",
+            ),
             pytest.param({"content": ""}, "content cannot be empty", id="empty content"),
             pytest.param({"content": " \n\t"}, "content cannot be empty", id="whitespace content"),
             pytest.param(
@@ -728,7 +754,7 @@ class TestWebEntriesUpdate:
         app_pool: asyncpg.Pool,
         admin_pool: asyncpg.Pool,
         user_a: UUID,
-        change: dict[str, str],
+        change: dict[str, Any],
         expected_detail: str,
     ) -> None:
         """One bad field rejects the whole edit, including its valid fields and the move."""

@@ -112,7 +112,8 @@ def _cleaned_update(body: EntryUpdateRequest) -> EntryUpdateRequest:
     """Return ``body`` with content, reasoning and tags as they are to be stored.
 
     Raises ValueError, with a message fit for the user, when content or
-    reasoning is over its cap or holds tool-call syntax, or content is blank.
+    reasoning is over its cap or holds tool-call syntax, content is blank, or
+    there are too many tags.
     """
     cleaned: dict[str, str | list[str]] = {}
     if body.content is not None:
@@ -205,9 +206,9 @@ async def update_entry(
     Text over a limit, or holding tool-call syntax, is a 422 that changes
     nothing. Control characters are removed before storage.
 
-    Tags may be in any language. Each is cleaned to a plain label of at most 50
-    characters, and one with nothing left is dropped, so a list of only such
-    tags clears all tags, as ``[]`` does.
+    At most 50 tags, in any language; a longer list is a 422. Each is cleaned to
+    a plain label of at most 50 characters, and one with nothing left is
+    dropped, so a list of only such tags clears all tags, as ``[]`` does.
 
     Cache-Control is ``private, no-store``: entry content is per-user.
     """

@@ -35,6 +35,7 @@ from gubbi.tools.constants import (
 from gubbi.tools.errors import invalid_date, invalid_topic, not_found, validation_error
 from gubbi.tools.response_size import _report_oversized, check_response_size
 from gubbi.validation import (
+    clean_tags,
     local_today,
     reject_tool_call_syntax,
     sanitize_freetext,
@@ -96,9 +97,10 @@ async def _journal_save_conversation(
         return validation_error(str(e))
     tags_dropped = 0
     if tags:
-        original_tag_count = len(tags)
-        tags = [s for t in tags if (s := sanitize_label(t))]
-        tags_dropped = original_tag_count - len(tags)
+        try:
+            tags, tags_dropped = clean_tags(tags)
+        except ValueError as e:
+            return validation_error(str(e))
     if date:
         try:
             validate_date(date)
@@ -165,19 +167,18 @@ async def _journal_save_conversation(
     conv_id = save_result.conversation_id
     saved_summary = save_result.summary
     is_update = save_result.is_update
-    linked_entry_id = save_result.linked_entry_id
+    linked_entry = save_result.linked_entry
 
     # Embed linked entry after transaction commits (best-effort)
-    linked_content = f"Conversation saved: {title}\n\n{summary}"
     try:
-        embedding = await asyncio.to_thread(app_ctx.embedding_service.encode, linked_content)
+        embedding = await asyncio.to_thread(app_ctx.embedding_service.encode, linked_entry.content)
         async with user_scoped_connection(app_ctx.pool, user_id=user_id) as conn:
-            await app_ctx.embedding_service.save_by_vector(conn, linked_entry_id, embedding)
-            await entry_repo.mark_indexed(conn, linked_entry_id)
+            await app_ctx.embedding_service.save_by_vector(conn, linked_entry.id, embedding)
+            await entry_repo.mark_indexed(conn, linked_entry.id)
     except Exception as exc:
         await logger.warning(
             "Failed to embed linked entry",
-            linked_entry_id=linked_entry_id,
+            linked_entry_id=linked_entry.id,
             error=str(exc),
             exc_info=True,
         )

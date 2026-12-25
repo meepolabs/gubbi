@@ -521,6 +521,18 @@ async def test_over_limit_message_is_stored_cut_and_its_replay_is_a_noop(
     assert stored.endswith(MSG_TRUNCATION_MARKER)
 
 
+async def test_linked_entry_of_a_synced_thread_holds_only_its_title(
+    admin_pool: asyncpg.Pool, cipher: ContentCipher, seeded: int
+) -> None:
+    async with admin_pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT content_encrypted, content_nonce FROM entries WHERE conversation_id = $1",
+            seeded,
+        )
+
+    assert _texts(cipher, rows) == ["Conversation saved: Synced thread\n\n"]
+
+
 async def test_linked_entry_is_created_on_first_insert_only(
     app_pool: asyncpg.Pool,
     admin_pool: asyncpg.Pool,

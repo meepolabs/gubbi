@@ -91,7 +91,10 @@ async def _journal_append_entry(
         return validation_error("content cannot be empty")
     tags_dropped = 0
     if tags:
-        tags, tags_dropped = clean_tags(tags)
+        try:
+            tags, tags_dropped = clean_tags(tags)
+        except ValueError as e:
+            return validation_error(str(e))
     if date:
         try:
             validate_date(date)
@@ -240,7 +243,10 @@ async def _journal_update_entry(
             return invalid_date(date)
     tags_dropped = 0
     if tags:
-        tags, tags_dropped = clean_tags(tags)
+        try:
+            tags, tags_dropped = clean_tags(tags)
+        except ValueError as e:
+            return validation_error(str(e))
     # tags=[] as an input remains intentional ("clear all tags") and is NOT
     # normalized to None.  The all-dropped case (every sanitize_label
     # returned empty) collapses to tags=[] here too; that ambiguity is

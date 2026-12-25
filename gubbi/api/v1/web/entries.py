@@ -38,10 +38,11 @@ from gubbi.api.v1.web.pagination import OffsetQuery  # noqa: TC001
 from gubbi.api.v1.web.responses import private_no_store_response
 from gubbi.api.v1.web.schemas import DecryptableItem, PaginatedList
 from gubbi.app_state import require_app_ctx
+from gubbi.constants import MAX_TAGS
 from gubbi.crypto.guard import require_cipher
 from gubbi.storage.connection import safe_user_scoped_connection
 from gubbi.storage.repositories import entries as entries_repo
-from gubbi.validation import sanitize_label
+from gubbi.validation import tag_labels
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -75,7 +76,12 @@ MAX_ENTRIES_LIMIT: int = 100
 LimitParam = Annotated[int, Query(ge=1, le=MAX_ENTRIES_LIMIT, description="Page size (max 100).")]
 TagsParam = Annotated[
     list[str] | None,
-    Query(description="Repeat to AND-filter: a row must carry every given tag."),
+    Query(
+        description=(
+            "Repeat to AND-filter: a row must carry every given tag. "
+            f"More than {MAX_TAGS} tags is a 422."
+        )
+    ),
 ]
 SortParam = Annotated[
     str,
@@ -194,7 +200,10 @@ async def list_entries(
     cipher = require_cipher(app_ctx)
     log = bound_logger(request)
     # A value that cleans to "" stays in the filter, where it matches no cleaned tag.
-    stored_form_tags = None if tags is None else [sanitize_label(tag) for tag in tags]
+    try:
+        stored_form_tags = None if tags is None else tag_labels(tags)
+    except ValueError as exc:
+        raise invalid_filter(str(exc)) from None
 
     async with safe_user_scoped_connection(app_ctx.pool, user_id=user_id) as conn:
         try:

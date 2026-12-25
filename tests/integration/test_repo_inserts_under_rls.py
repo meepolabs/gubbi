@@ -95,7 +95,7 @@ async def test_conversation_insert_under_scoped_conn_binds_user_id(
             summary="Test summary",
         )
         conv_id = save_result.conversation_id
-        linked_entry_id = save_result.linked_entry_id
+        linked_entry_id = save_result.linked_entry.id
 
     async with admin_pool.acquire() as conn:
         conv_row = await conn.fetchrow("SELECT user_id FROM conversations WHERE id = $1", conv_id)

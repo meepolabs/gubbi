@@ -11,6 +11,7 @@ from gubbi.app_context import AppContext
 from gubbi.audit import ACTION_TOPIC_CREATED, audited
 from gubbi.auth.scope import require_scope
 from gubbi.auth_context import current_user_id
+from gubbi.constants import MAX_TITLE_CHARS
 from gubbi.storage.repositories import topics as topic_repo
 from gubbi.tools.constants import DEFAULT_TOPICS_LIMIT, MAX_TOPICS_RESULTS
 from gubbi.tools.errors import already_exists, invalid_topic, validation_error
@@ -122,7 +123,7 @@ def register(mcp: FastMCP, app_ctx: AppContext) -> None:
             topic = validate_topic(topic)
         except ValueError as e:
             return invalid_topic(topic, str(e))
-        title = sanitize_label(title, max_len=100)
+        title = sanitize_label(title, max_len=MAX_TITLE_CHARS)
         if not title:
             return validation_error("title cannot be empty after sanitization")
         if description:

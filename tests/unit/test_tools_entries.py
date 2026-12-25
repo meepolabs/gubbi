@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
 import pytest
+from gubbi_common.db.user_scoped import MissingUserIdError
 
 from gubbi.app_context import AppContext
 from gubbi.audit import ACTION_ENTRY_UPDATED, audited
@@ -66,30 +67,16 @@ async def test_append_entry_rejects_oversized_content() -> None:
 async def test_append_entry_accepts_max_length_content() -> None:
     """content of exactly MAX_ENTRY_CONTENT_CHARS is accepted (boundary).
 
-    The cap is a *strict* greater-than check, so the exact-cap input must
-    not be rejected by the cap guard.  We intercept the DB call so the
-    test does not require Postgres.
+    The user check is the first step after validation, so with no user set its
+    error shows that the text was accepted.
     """
     app_ctx = _make_app_ctx()
     at_cap = "x" * MAX_ENTRY_CONTENT_CHARS
 
-    # If the cap rejected the input, we would never reach the connection
-    # context -- the test asserts via the path taken.  Either
-    # MissingUserIdError or our marker exception means the cap did NOT
-    # short-circuit -- which is the behaviour we want to confirm.  Both
-    # indicate the cap guard let the request flow past validation.
-    with (
-        patch("gubbi.tools.entries.user_scoped_connection") as mock_conn_ctx,
-        patch("gubbi.tools.entries.current_user_id") as mock_user_id,
-        patch("gubbi.tools.entries.require_cipher"),
-    ):
-        mock_conn_ctx.side_effect = RuntimeError("reached DB layer")
-        mock_user_id.get.return_value = None  # tool will raise MissingUserIdError
-        with pytest.raises(Exception) as exc_info:
+    with patch("gubbi.tools.entries.current_user_id") as mock_user_id:
+        mock_user_id.get.return_value = None
+        with pytest.raises(MissingUserIdError):
             await _journal_append_entry(app_ctx, topic="work", content=at_cap)
-    # Sanity: this MUST not be a validation_error -- if the cap guard fired,
-    # we would have gotten a dict back, not an exception.
-    assert "exceeds" not in str(exc_info.value)
 
 
 async def test_append_entry_rejects_oversized_reasoning() -> None:
@@ -285,65 +272,21 @@ async def test_update_entry_null_byte_reasoning_normalized_to_noop() -> None:
     mock_conn_ctx.assert_not_called()
 
 
-async def test_update_entry_real_reasoning_still_passes_noop_guard() -> None:
-    """Sanity: a non-empty reasoning is NOT normalized to None.
-
-    Without this, an over-eager normalization would silently drop legitimate
-    reasoning updates.  The path past the no-op guard reaches the DB layer;
-    we intercept the connection and assert by exception type / no validation
-    error.
-    """
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param({"reasoning": "real reasoning text"}, id="reasoning"),
+        pytest.param({"date": "2026-01-01"}, id="date"),
+    ],
+)
+async def test_update_entry_with_one_real_field_passes_noop_guard(change: dict[str, str]) -> None:
+    """An update with one real field reaches the user check, the first step after the guard."""
     app_ctx = _make_app_ctx()
 
-    with (
-        patch("gubbi.tools.entries.user_scoped_connection") as mock_conn_ctx,
-        patch("gubbi.tools.entries.current_user_id") as mock_user_id,
-        patch("gubbi.tools.entries.require_cipher"),
-    ):
-        mock_conn_ctx.side_effect = RuntimeError("reached DB layer")
+    with patch("gubbi.tools.entries.current_user_id") as mock_user_id:
         mock_user_id.get.return_value = None
-        try:
-            result: Any = await _journal_update_entry(
-                app_ctx, entry_id=1, reasoning="real reasoning text"
-            )
-        except Exception:
-            result = None
-    if isinstance(result, dict):
-        assert result.get("error") != "No fields to update"
-
-
-# ---------------------------------------------------------------------------
-# Sanity: a regular partial update is NOT caught by the no-op guard
-# ---------------------------------------------------------------------------
-
-
-async def test_update_entry_date_only_passes_noop_guard() -> None:
-    """date-only update must NOT be treated as a no-op.
-
-    The guard only short-circuits the all-None case.  date-only is a real
-    partial update that proceeds to the DB layer (which we don't exercise
-    here -- we just confirm the guard lets it through by checking the
-    error is NOT the no-op message).
-    """
-    app_ctx = _make_app_ctx()
-
-    # The path past the no-op guard either raises MissingUserIdError
-    # (current_user_id is None) or our marker error.  Either way, the no-op
-    # guard let it through.  We never want a validation_error("No fields to
-    # update") dict here.
-    with (
-        patch("gubbi.tools.entries.user_scoped_connection") as mock_conn_ctx,
-        patch("gubbi.tools.entries.current_user_id") as mock_user_id,
-        patch("gubbi.tools.entries.require_cipher"),
-    ):
-        mock_conn_ctx.side_effect = RuntimeError("reached DB layer")
-        mock_user_id.get.return_value = None
-        try:
-            result: Any = await _journal_update_entry(app_ctx, entry_id=1, date="2026-01-01")
-        except Exception:
-            result = None
-    if isinstance(result, dict):
-        assert result.get("error") != "No fields to update"
+        with pytest.raises(MissingUserIdError):
+            await _journal_update_entry(app_ctx, entry_id=1, **change)
 
 
 # ---------------------------------------------------------------------------

@@ -12,7 +12,7 @@ from uuid import uuid4
 import pytest
 from gubbi_common.db.user_scoped import user_scoped_connection
 
-from gubbi.constants import EXTRACTION_VERSION
+from gubbi.constants import EXTRACTION_VERSION, MAX_TAGS
 from gubbi.extraction.llm.provider import LLMUsage
 from gubbi.extraction.persist import (
     ExtractionToPersist,
@@ -558,6 +558,13 @@ _HOSTILE_TOPIC = "tenant-a/hostile"
             id="tag-cut-on-a-space",
         ),
         pytest.param(
+            _candidate("Bought a bike", date.today(), tags=tuple(f"t{n}" for n in range(60))),
+            "Bought a bike",
+            "because",
+            tuple(f"t{n}" for n in range(MAX_TAGS)),
+            id="tag-list-cut-to-the-limit",
+        ),
+        pytest.param(
             _candidate("x" * 1500, date.today(), why="y" * 6000),
             "x" * 1000,
             "y" * 5000,
@@ -643,6 +650,10 @@ async def test_sanitize_candidates_drops_an_unstorable_candidate_and_keeps_the_r
             _candidate("Bought a bike", date.today(), tags=("cafe\u0301",)), id="tag-decomposed"
         ),
         pytest.param(
+            _candidate("Bought a bike", date.today(), tags=tuple(f"t{n}" for n in range(51))),
+            id="more-tags-than-the-limit",
+        ),
+        pytest.param(
             _candidate('<parameter name="x">Bought a bike', date.today()), id="tool-call-syntax"
         ),
     ],
@@ -662,6 +673,20 @@ async def test_persist_extraction_refuses_unsanitized_candidates_and_writes_noth
     async with admin_pool.acquire() as conn:
         topic = await conn.fetchval("SELECT id FROM topics WHERE path = $1", _HOSTILE_TOPIC)
     assert topic is None
+
+
+async def test_sanitize_candidates_logs_how_many_tag_lists_it_cut(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    long_list = _candidate("Bought a bike", date.today(), tags=("private",) * (MAX_TAGS + 1))
+    at_limit = _candidate("Moved desks", date.today(), tags=("private",) * MAX_TAGS)
+
+    with caplog.at_level("WARNING", logger="gubbi.extraction.persist"):
+        sanitize_candidates([at_limit])
+        assert caplog.messages == []
+        sanitize_candidates([long_list, at_limit])
+
+    assert caplog.messages == [f"extraction_tags_cut candidates=1 max_tags={MAX_TAGS}"]
 
 
 async def test_persist_extraction_dedupes_on_the_sanitized_text(

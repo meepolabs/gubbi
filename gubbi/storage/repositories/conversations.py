@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import structlog
 
+from gubbi.constants import MAX_ENTRY_CONTENT_CHARS
 from gubbi.crypto.cipher import (
     ContentCipher,
     DecryptionError,
@@ -26,7 +27,7 @@ from gubbi.models.conversation import ConversationKind, ConversationMeta, Messag
 from gubbi.storage.exceptions import ConversationNotFoundError
 from gubbi.storage.repositories.base import _escape_like
 from gubbi.storage.repositories.topics import get_id as get_topic_id
-from gubbi.validation import slugify, validate_title, validate_topic
+from gubbi.validation import slugify, truncate_with_marker, validate_title, validate_topic
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
 __all__: list[str] = [
     "DECRYPTION_FAILED_SENTINEL",
     "ExtractionState",
+    "LinkedEntry",
     "SaveConversationResult",
     "count_conversations",
     "get_conversation",
@@ -208,13 +210,20 @@ def _decrypt_message_content_soft(cipher: ContentCipher, row: Any) -> tuple[str,
 # -- Save ----------------------------------------------------------------------
 
 
+class LinkedEntry(NamedTuple):
+    """The entry that stands for a conversation, with its content as stored."""
+
+    id: int
+    content: str
+
+
 class SaveConversationResult(NamedTuple):
     """Result of ``save_conversation``."""
 
     conversation_id: int
     summary: str
     is_update: bool
-    linked_entry_id: int
+    linked_entry: LinkedEntry
 
 
 async def save_conversation(
@@ -269,7 +278,7 @@ async def save_conversation(
     # of whether the count changed.
     await conn.execute("DELETE FROM messages WHERE conversation_id = $1", conv_id)
     await _insert_messages(conn, cipher, conv_id, messages)
-    linked_entry_id = await upsert_linked_entry(
+    linked_entry = await upsert_linked_entry(
         conn, cipher, topic_id, conv_id, title, summary, conversation_date, now
     )
 
@@ -283,7 +292,7 @@ async def save_conversation(
         conversation_id=conv_id,
         summary=summary,
         is_update=is_update,
-        linked_entry_id=linked_entry_id,
+        linked_entry=linked_entry,
     )
 
 
@@ -403,12 +412,16 @@ async def upsert_linked_entry(
     summary: str,
     entry_date: str,
     now: datetime_cls,
-) -> int:
+) -> LinkedEntry:
     """Upsert a linked entry so the conversation appears in journal_read_topic + timeline.
 
-    Returns the entry_id so callers can embed it after the transaction commits.
+    The entry holds the title and as much of ``summary`` as the entry content
+    limit allows. Returns the id and the stored content, so callers can embed
+    that same text after the transaction commits.
     """
-    content = f"Conversation saved: {title}\n\n{summary}"
+    content = truncate_with_marker(
+        f"Conversation saved: {title}\n\n{summary}", MAX_ENTRY_CONTENT_CHARS
+    )
     content_ct, content_nonce = cipher.encrypt(content)
     entry_date_val = date_cls.fromisoformat(entry_date)
     existing = await conn.fetchrow(
@@ -432,7 +445,7 @@ async def upsert_linked_entry(
             entry_date_val,
             int(existing["id"]),
         )
-        return int(existing["id"])
+        return LinkedEntry(int(existing["id"]), content)
     row = await conn.fetchrow(
         """
         INSERT INTO entries
@@ -456,7 +469,7 @@ async def upsert_linked_entry(
     )
     if row is None:
         raise RuntimeError("INSERT linked entry failed: no row returned")
-    return int(row["id"])
+    return LinkedEntry(int(row["id"]), content)
 
 
 # -- List / Read ---------------------------------------------------------------
