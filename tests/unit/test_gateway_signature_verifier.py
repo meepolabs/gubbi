@@ -8,19 +8,26 @@ Covers:
 - Tampered fields (user_id, method, path)
 - Empty scopes -> legacy default
 - Secret not configured -> 503
+- Signed client name: accepted names, refused names, tampering, unsigned mode
+- Every signature refusal is the same 401 on the MCP and the REST auth path
 """
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 import httpx
+import pytest
+import structlog
+from fastapi import Depends, FastAPI
 from gubbi_common.auth.gateway_signature import build_signature
 
+from gubbi.api.v1.auth import require_scope
 from gubbi.auth.strategies import TrustGatewayStrategy
-from gubbi.auth_context import current_token_scopes, current_user_id
+from gubbi.auth_context import current_client_name, current_token_scopes, current_user_id
 from gubbi.middleware.auth import BearerAuthMiddleware
 
 TEST_GATEWAY_SECRET = bytes.fromhex("a" * 64)  # 32 bytes / 64 hex chars
@@ -482,3 +489,310 @@ class TestContextVarReset:
             await client.get("/mcp", headers=_headers(signature=sig))
         assert current_user_id.get() is None
         assert current_token_scopes.get() is None
+
+
+# ---------------------------------------------------------------------------
+# Signed client name and refusals, on both auth paths
+# ---------------------------------------------------------------------------
+
+_SCOPES = "journal:read journal:write"
+_REFUSED = "Invalid gateway signature"
+_CLIENT_HEADER = "x-auth-client-name"
+
+RawHeaders = list[tuple[str, str]]
+
+
+def _envelope(
+    *,
+    client: str | None = None,
+    scopes: str = _SCOPES,
+    timestamp: str | None = None,
+    method: str = "GET",
+    path: str = "/mcp",
+) -> RawHeaders:
+    """Return the headers a gateway sends, signed over ``client`` but not carrying it."""
+    timestamp = _now_ts() if timestamp is None else timestamp
+    signature = build_signature(
+        TEST_GATEWAY_SECRET, str(TEST_USER_UUID), scopes, timestamp, method, path, client=client
+    )
+    return [
+        ("x-auth-user-id", str(TEST_USER_UUID)),
+        ("x-auth-contract-version", "1"),
+        ("x-auth-scopes", scopes),
+        ("x-auth-timestamp", timestamp),
+        ("x-auth-signature", signature),
+    ]
+
+
+def _with(headers: RawHeaders, **changes: str) -> RawHeaders:
+    """Return ``headers`` with the named ``x-auth-`` values replaced."""
+    return [(k, changes.get(k.removeprefix("x-auth-"), v)) for k, v in headers]
+
+
+async def _send_raw(
+    app: Any, headers: RawHeaders, *, method: str = "GET", path: str = "/mcp"
+) -> tuple[int, bytes]:
+    """Send one request as the server would: header bytes untouched, repeats kept."""
+    sent: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "scheme": "http",
+        "server": ("test", 80),
+        "client": ("127.0.0.1", 1),
+        "root_path": "",
+        "query_string": b"",
+        "method": method,
+        "path": path,
+        "headers": [(k.encode("latin-1"), v.encode("latin-1")) for k, v in headers],
+    }
+    await app(scope, receive, send)
+    body = b"".join(m.get("body", b"") for m in sent)
+    return sent[0]["status"], body
+
+
+def _mcp_app(strategy: TrustGatewayStrategy, seen: list[str | None] | None = None) -> Any:
+    async def inner(scope: Any, receive: Any, send: Any) -> None:
+        if seen is not None:
+            seen.append(current_client_name.get())
+        await _asgi_app()(scope, receive, send)
+
+    return BearerAuthMiddleware(inner, strategies=[strategy])
+
+
+def _rest_app(strategy: TrustGatewayStrategy) -> Any:
+    app = FastAPI()
+    app.state.auth_strategies = [strategy]
+
+    @app.api_route(
+        "/{rest:path}",
+        methods=["GET", "GET|X"],
+        dependencies=[Depends(require_scope("journal:read"))],
+    )
+    async def route(rest: str) -> str:
+        return "ok"
+
+    return app
+
+
+def _signed_only() -> TrustGatewayStrategy:
+    return TrustGatewayStrategy(gateway_secret=TEST_GATEWAY_SECRET, gateway_require_signature=True)
+
+
+both_auth_paths = pytest.mark.parametrize(
+    ("build_app", "error_key"),
+    [pytest.param(_mcp_app, "error", id="mcp"), pytest.param(_rest_app, "detail", id="rest")],
+)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("claude_code", id="known"),
+        pytest.param("some_new_app", id="not_known_here"),
+        pytest.param("7", id="shortest"),
+        pytest.param("a" * 32, id="longest"),
+        pytest.param(None, id="signer_sends_no_name"),
+    ],
+)
+async def test_signed_client_name_is_carried_unchanged(name: str | None) -> None:
+    seen: list[str | None] = []
+    headers = _envelope(client=name)
+    if name is not None:
+        headers.append((_CLIENT_HEADER, name))
+
+    status, _ = await _send_raw(_mcp_app(_signed_only(), seen), headers)
+
+    assert (status, seen) == (200, [name])
+
+
+@both_auth_paths
+@pytest.mark.parametrize(
+    ("signed", "received"),
+    [
+        # Where the value can be signed the signature matches it, so the refusal
+        # comes from the check on the header.
+        pytest.param(None, [""], id="empty"),
+        pytest.param("a" * 33, ["a" * 33], id="too_long"),
+        pytest.param("Claude", ["Claude"], id="uppercase"),
+        pytest.param("claude-code", ["claude-code"], id="hyphen"),
+        pytest.param("claude code", ["claude code"], id="inner_space"),
+        pytest.param("claude\n", ["claude\n"], id="trailing_newline"),
+        pytest.param("caf\u00e9", ["caf\u00e9"], id="non_ascii_letter"),
+        pytest.param("\u00b2", ["\u00b2"], id="non_ascii_digit"),
+        pytest.param("a", ["a|b"], id="separator"),
+        pytest.param("claude", ["claude", "claude"], id="repeated_same"),
+        pytest.param("claude", ["claude", "chatgpt"], id="repeated_first_signed"),
+        pytest.param("claude", ["chatgpt", "claude"], id="repeated_last_signed"),
+        pytest.param(None, ["", ""], id="repeated_empty"),
+    ],
+)
+async def test_unacceptable_client_name_is_refused(
+    build_app: Any, error_key: str, signed: str | None, received: list[str]
+) -> None:
+    headers = _envelope(client=signed) + [(_CLIENT_HEADER, value) for value in received]
+
+    status, body = await _send_raw(build_app(_signed_only()), headers)
+
+    assert (status, json.loads(body)) == (401, {error_key: _REFUSED})
+
+
+@both_auth_paths
+@pytest.mark.parametrize(
+    ("signed", "received"),
+    [
+        pytest.param(None, "claude", id="added"),
+        pytest.param("claude", "chatgpt", id="changed"),
+        pytest.param("claude", None, id="removed"),
+    ],
+)
+async def test_client_name_differing_from_the_signed_one_is_refused(
+    build_app: Any, error_key: str, signed: str | None, received: str | None
+) -> None:
+    headers = _envelope(client=signed)
+    if received is not None:
+        headers.append((_CLIENT_HEADER, received))
+
+    status, body = await _send_raw(build_app(_signed_only()), headers)
+
+    assert (status, json.loads(body)) == (401, {error_key: _REFUSED})
+
+
+@pytest.mark.parametrize("values", [["claude"], [""], ["Not Valid"], ["claude", "chatgpt"]])
+async def test_client_name_is_ignored_when_the_request_is_not_signed(values: list[str]) -> None:
+    seen: list[str | None] = []
+    strategy = TrustGatewayStrategy(
+        gateway_secret=TEST_GATEWAY_SECRET, gateway_require_signature=False
+    )
+    headers = [("x-auth-user-id", str(TEST_USER_UUID))] + [(_CLIENT_HEADER, v) for v in values]
+
+    status, _ = await _send_raw(_mcp_app(strategy, seen), headers)
+
+    assert (status, seen) == (200, [None])
+
+
+async def test_client_name_is_read_when_an_optional_signature_is_present() -> None:
+    seen: list[str | None] = []
+    strategy = TrustGatewayStrategy(
+        gateway_secret=TEST_GATEWAY_SECRET, gateway_require_signature=False
+    )
+    headers = [*_envelope(client="claude"), (_CLIENT_HEADER, "claude")]
+
+    status, _ = await _send_raw(_mcp_app(strategy, seen), headers)
+
+    assert (status, seen) == (200, ["claude"])
+
+
+@both_auth_paths
+@pytest.mark.parametrize(
+    "name",
+    [
+        "x-auth-user-id",
+        "x-auth-contract-version",
+        "x-auth-scopes",
+        "x-auth-timestamp",
+        "x-auth-signature",
+    ],
+)
+async def test_repeated_envelope_header_is_refused(
+    build_app: Any, error_key: str, name: str
+) -> None:
+    headers = _envelope()
+    headers.append((name, dict(headers)[name]))
+
+    status, body = await _send_raw(build_app(_signed_only()), headers)
+
+    assert (status, json.loads(body)) == (401, {error_key: _REFUSED})
+
+
+@both_auth_paths
+@pytest.mark.parametrize(
+    ("changes", "method", "path", "error_type"),
+    [
+        pytest.param(changes, method, path, error_type, id=name)
+        for name, changes, method, path, error_type in [
+            ("separator_in_scopes", {"scopes": "a|b"}, "GET", "/mcp", "SignatureError"),
+            ("separator_in_timestamp", {"timestamp": "a|b"}, "GET", "/mcp", "SignatureError"),
+            ("separator_in_method", {}, "GET|X", "/mcp", "SignatureError"),
+            ("separator_in_path", {}, "GET", "/mcp|x", "SignatureError"),
+            ("path_not_encodable", {}, "GET", "/mcp\ud800", "SignatureError"),
+            ("no_timestamp", {"timestamp": ""}, "GET", "/mcp", "MalformedTimestampError"),
+            ("bad_timestamp", {"timestamp": "soon"}, "GET", "/mcp", "MalformedTimestampError"),
+            (
+                "impossible_date",
+                {"timestamp": "2026-02-30T00:00:00Z"},
+                "GET",
+                "/mcp",
+                "MalformedTimestampError",
+            ),
+            (
+                "stale",
+                {"timestamp": "2020-01-01T00:00:00Z"},
+                "GET",
+                "/mcp",
+                "StaleSignatureError",
+            ),
+            (
+                "future",
+                {"timestamp": "9999-01-01T00:00:00Z"},
+                "GET",
+                "/mcp",
+                "FutureSignatureError",
+            ),
+            ("empty_signature", {"signature": ""}, "GET", "/mcp", "MismatchedSignatureError"),
+            ("wrong_signature", {"signature": "0" * 64}, "GET", "/mcp", "MismatchedSignatureError"),
+            (
+                "signature_not_ascii",
+                {"signature": "\u00e9" * 64},
+                "GET",
+                "/mcp",
+                "MismatchedSignatureError",
+            ),
+        ]
+    ],
+)
+async def test_every_signature_refusal_is_the_same_401(
+    build_app: Any,
+    error_key: str,
+    changes: dict[str, str],
+    method: str,
+    path: str,
+    error_type: str,
+) -> None:
+    app = build_app(_signed_only())
+
+    with structlog.testing.capture_logs() as logs:
+        status, body = await _send_raw(app, _with(_envelope(), **changes), method=method, path=path)
+
+    assert (status, json.loads(body)) == (401, {error_key: _REFUSED})
+    assert [e["error_type"] for e in logs if "error_type" in e] == [error_type]
+
+
+@pytest.mark.parametrize(
+    ("received", "error_type"),
+    [
+        pytest.param(["Secret-Label"], "InvalidClientNameError", id="malformed"),
+        pytest.param([""], "InvalidClientNameError", id="empty"),
+        pytest.param(["secret_label", "secret_label"], "RepeatedAuthHeaderError", id="repeated"),
+        pytest.param(["secret_label"], "MismatchedSignatureError", id="not_signed"),
+    ],
+)
+async def test_refusal_logs_the_reason_and_not_the_client_name(
+    received: list[str], error_type: str
+) -> None:
+    headers = _envelope() + [(_CLIENT_HEADER, value) for value in received]
+
+    with structlog.testing.capture_logs() as logs:
+        await _send_raw(_mcp_app(_signed_only()), headers)
+
+    [refusal] = [e for e in logs if e["event"] == "Gateway signature verification failed"]
+    assert refusal["error_type"] == error_type
+    assert "secret" not in repr(logs).lower()

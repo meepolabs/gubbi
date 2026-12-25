@@ -4,7 +4,7 @@ Defines ::
 
   * ``AuthStrategy`` -- a Protocol for auth strategies that attempt to
     authenticate an ASGI/FastAPI request and return :class:`AuthResult` or `None`.
-  * ``AuthResult(user_id, scopes)`` -- a frozen dataclass representing a
+  * ``AuthResult(user_id, scopes, client_name)`` -- a frozen dataclass representing a
     successful authentication.
   * ``AuthRejected`` -- raised by strategies when credentials are present
     but invalid (maps to 401/503 in the middleware adapter).
@@ -30,6 +30,7 @@ Deployment posture:
 
 from __future__ import annotations
 
+import re
 import secrets
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
@@ -150,12 +151,51 @@ def _extract_bearer_token(request: Request) -> str:
 # ---------------------------------------------------------------------------
 
 
+_CLIENT_NAME_HEADER = "x-auth-client-name"
+_CLIENT_NAME_RE = re.compile(r"[a-z0-9_]{1,32}")
+_SINGLE_HEADERS = (
+    "x-auth-user-id",
+    "x-auth-contract-version",
+    "x-auth-scopes",
+    "x-auth-timestamp",
+    "x-auth-signature",
+    _CLIENT_NAME_HEADER,
+)
+
+
+class RepeatedAuthHeaderError(SignatureError):
+    """A signed request carries more than one copy of an envelope header."""
+
+
+class InvalidClientNameError(SignatureError):
+    """The client name header is present but is not a well-formed name."""
+
+
+def _reject_repeated_headers(request: Request) -> None:
+    for name in _SINGLE_HEADERS:
+        if len(request.headers.getlist(name)) > 1:
+            raise RepeatedAuthHeaderError(f"{name} is repeated")
+
+
+def _read_client_name(request: Request) -> str | None:
+    """Return the client name sent with the request, or None when there is no header.
+
+    Only the format is checked. The gateway owns the list of names, so a name
+    this service does not know is accepted.
+    """
+    name: str | None = request.headers.get(_CLIENT_NAME_HEADER)
+    if name is not None and _CLIENT_NAME_RE.fullmatch(name) is None:
+        raise InvalidClientNameError("client name is not well-formed")
+    return name
+
+
 class TrustGatewayStrategy:
     """X-Auth-* HMAC envelope verification.
 
     Reads X-Auth-User-Id (and optionally signature fields) from request headers.
-    Returns None when the user-id header is absent; raises AuthRejected on
-    present-but-invalid values.
+    Raises AuthRejected when the user-id header is absent or any value is
+    invalid. ``AuthResult.client_name`` is the X-Auth-Client-Name value the
+    signature covers; without a signature the header is ignored.
     """
 
     def __init__(
@@ -184,6 +224,7 @@ class TrustGatewayStrategy:
         signature_header = request.headers.get("x-auth-signature", "")
         token_fp = request.headers.get("x-auth-token-fp", "")
 
+        client_name: str | None = None
         sig_present = bool(signature_header)
         sig_required = self.gateway_require_signature
 
@@ -194,6 +235,8 @@ class TrustGatewayStrategy:
                 await log.warning("gateway_require_signature=true but secret not configured")
                 raise AuthRejected(detail="gateway secret not configured", status=503)
             try:
+                _reject_repeated_headers(request)
+                received_name = _read_client_name(request)
                 verify_signature(
                     self.gateway_secret,
                     signature_header,
@@ -202,7 +245,9 @@ class TrustGatewayStrategy:
                     timestamp_header,
                     request.method.upper(),
                     request.url.path,
+                    client=received_name,
                 )
+                client_name = received_name
             except SignatureError as exc:
                 await log.warning(
                     "Gateway signature verification failed",
@@ -213,7 +258,7 @@ class TrustGatewayStrategy:
                 raise AuthRejected(detail="Invalid gateway signature", status=401) from None
 
         resolved_scopes = await _resolve_scopes(scopes_header)
-        return AuthResult(user_id=user_uuid, scopes=resolved_scopes)
+        return AuthResult(user_id=user_uuid, scopes=resolved_scopes, client_name=client_name)
 
 
 class ApiKeyStrategy:
