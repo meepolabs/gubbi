@@ -222,6 +222,13 @@ its tables.
   unreadable base runs it); otherwise installs the hash-pinned Poetry
   closure in the Dockerfile's base image and checks `POETRY_VERSION`
   matches the lock's `poetry` pin.
+- Poetry in CI (`.github/actions/install-poetry/`): the local action every
+  job that needs Poetry uses; installs `deployment/poetry-requirements.txt`,
+  the image's own hash-pinned closure, into a separate venv. Pinned by
+  `tests/unit/test_ci_poetry_installer.py`; the venv cache keys carry the
+  same version (`tests/unit/test_ci_cache_keys.py`). Every checkout sets
+  `persist-credentials: false`
+  (`tests/unit/test_ci_checkout_credentials.py`).
 - Security floor (`.github/workflows/security.yml`): the shared
   security floor action's secret and dependency scans, as the
   `security-floor` check; required at the branch rule, not a lane of
