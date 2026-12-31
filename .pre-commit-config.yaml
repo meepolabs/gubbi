@@ -24,7 +24,7 @@ repos:
         stages: [pre-commit]
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: 2700fd5671c633760d912769c041bfcde2b9a01b  # frozen: v0.15.22
+    rev: 38633d9dcfcefeec97cfd6ca7d3466f08dd696d4  # frozen: v0.17.7
     hooks:
       - id: ruff-check
         stages: [pre-commit]
@@ -70,7 +70,7 @@ repos:
         entry: python tools/check_env_contract.py
         pass_filenames: false
         always_run: true
-        additional_dependencies: [pyyaml==6.0.3]
+        additional_dependencies: [pyyaml==6.0.5]
       # Ban accidental doubled JOURNAL_ prefix in env var names.
       # Trips when a pydantic Settings field named journal_<name> under
       # env_prefix="JOURNAL_" silently produces JOURNAL_JOURNAL_<NAME>.
